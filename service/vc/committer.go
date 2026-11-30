@@ -98,7 +98,7 @@ func (c *transactionCommitter) commitTransactions(
 	vTx *validatedTransactions,
 ) (*servicepb.TxStatusBatch, error) {
 	// We eliminate blind writes outside the retry loop to avoid doing it more than once.
-	assigned, err := c.populateVersionsAndCategorizeBlindWrites(ctx, db, vTx)
+	blindWriteVersions, err := c.populateVersionsAndCategorizeBlindWrites(ctx, db, vTx)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (c *transactionCommitter) commitTransactions(
 			//       The setCorrectStatusForDuplicateTxID function checks whether the transaction is truly a
 			//       duplicate or a resubmission. If it is a resubmission, it retrieves the correct status from
 			//       the tx_status table.
-			attachBlindWriteVersions(info.batchStatus, assigned)
+			attachBlindWriteVersions(info.batchStatus, blindWriteVersions)
 
 			if err := c.setCorrectStatusForDuplicateTxID(ctx, db, info.batchStatus, info.txIDToHeight); err != nil {
 				return nil, fmt.Errorf("failed to set correct status for duplicate txs: %w", err)
@@ -180,12 +180,12 @@ func (c *transactionCommitter) commitTransactions(
 	return nil, errors.Newf("[BUG] commit failed after %d retries", maxRetriesToRemoveAllInvalidTxs)
 }
 
-func attachBlindWriteVersions(batch *servicepb.TxStatusBatch,
-	assigned map[TxID][]*committerpb.NamespaceWriteVersions,
+func attachBlindWriteVersions(
+	batch *servicepb.TxStatusBatch, blindWriteVersions map[TxID][]*committerpb.NamespaceWriteVersions,
 ) {
 	for _, result := range batch.TxResult {
 		if result.Status.Status == committerpb.Status_COMMITTED {
-			result.BlindWriteVersions = assigned[TxID(result.Status.Ref.TxId)]
+			result.BlindWriteVersions = blindWriteVersions[TxID(result.Status.Ref.TxId)]
 		}
 	}
 }
@@ -226,7 +226,7 @@ func (c *transactionCommitter) populateVersionsAndCategorizeBlindWrites(
 	}
 
 	// Place blind writes to the appropriate map (new/update)
-	assigned := make(map[TxID][]*committerpb.NamespaceWriteVersions)
+	blindWriteVersions := make(map[TxID][]*committerpb.NamespaceWriteVersions)
 	for curTxID, txWrites := range vTx.validTxBlindWrites {
 		for ns, nsWrites := range txWrites {
 			nsState := state[ns]
@@ -242,14 +242,14 @@ func (c *transactionCommitter) populateVersionsAndCategorizeBlindWrites(
 				namespace.Writes = append(namespace.Writes,
 					&committerpb.CommittedWriteVersion{Key: key, Version: nextVer})
 			}
-			assigned[curTxID] = append(assigned[curTxID], namespace)
+			blindWriteVersions[curTxID] = append(blindWriteVersions[curTxID], namespace)
 		}
 	}
 
 	// Clear the blind writes map
 	vTx.validTxBlindWrites = make(transactionToWrites)
 
-	return assigned, nil
+	return blindWriteVersions, nil
 }
 
 func (c *transactionCommitter) setCorrectStatusForDuplicateTxID(

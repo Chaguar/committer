@@ -778,7 +778,7 @@ func createValidatorAndCommitClientWithTLS(
 	return test.CreateClientWithTLS(t, ep, tlsCfg, servicepb.NewValidationAndCommitServiceClient)
 }
 
-// resultStatuses drops version metadata so status assertions stay independent of blind-write versions.
+// resultStatuses drops blind-write versions so status assertions stay independent of them.
 func resultStatuses(results []*servicepb.TxResult) []*committerpb.TxStatus {
 	statuses := make([]*committerpb.TxStatus, len(results))
 	for i, result := range results {

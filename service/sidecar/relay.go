@@ -516,10 +516,10 @@ func (r *relay) processCommittedBlocksInOrder(
 
 		// Create committedBlockWithTxs from blockWithStatus for notifier
 		outgoingCommittedBlockWithTxs.Write(&committedBlockWithTxs{
-			header:             blkWithStatus.block.Header,
-			txs:                blkWithStatus.txs,
-			statuses:           blkWithStatus.txStatus,
-			blindWriteVersions: blkWithStatus.blindWriteVersions,
+			header:        blkWithStatus.block.Header,
+			txs:           blkWithStatus.txs,
+			statuses:      blkWithStatus.txStatus,
+			writeVersions: blkWithStatus.blindWriteVersions,
 		})
 	}
 }

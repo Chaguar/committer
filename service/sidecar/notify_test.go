@@ -626,8 +626,8 @@ func TestStreamBlocks(t *testing.T) {
 		DataHash:     []byte("block-data-hash"),
 	}
 	block := &committedBlockWithTxs{
-		header:             header,
-		blindWriteVersions: make([][]*committerpb.NamespaceWriteVersions, 4),
+		header:        header,
+		writeVersions: make([][]*committerpb.NamespaceWriteVersions, 4),
 		txs: []*servicepb.TxWithRef{
 			createTestTx(testTxID1, 0, testNs1),
 			createTestTx(testTxID2, 1, testNs2),
@@ -794,8 +794,9 @@ func TestCommittedVersions(t *testing.T) {
 	block := versionTestBlock()
 	key := []byte{0, 255}
 	block.txs[0].Content.Namespaces[0].BlindWrites[0].Key = key
-	block.blindWriteVersions[0][0].Writes[0].Key = key
+	block.writeVersions[0][0].Writes[0].Key = key
 
+	prepareVersionTestBlock(t, block)
 	stream := &blockStream{includeReadWriteSets: true}
 	events := stream.filterAndBuildEvents(block)
 
@@ -804,38 +805,121 @@ func TestCommittedVersions(t *testing.T) {
 		{
 			NsId: "1",
 			Writes: []*committerpb.CommittedWriteVersion{
-				{Key: []byte("rw"), Version: 3},
 				{Key: key, Version: 4},
+				{Key: []byte("rw"), Version: 3},
 			},
 		},
 		{
 			NsId: "2",
 			Writes: []*committerpb.CommittedWriteVersion{
-				{Key: []byte("rw"), Version: 0},
 				{Key: []byte("bw"), Version: 0},
+				{Key: []byte("rw"), Version: 0},
 			},
 		},
 	}, events[0].CommittedWriteVersions)
 }
 
-func TestCommittedVersionSubscriberIsolation(t *testing.T) {
+func TestStreamBlocksDeduplicatesNamespaceFilters(t *testing.T) {
+	t.Parallel()
+	env := newNotifierTestEnv(t, 0)
+	req := &committerpb.StreamBlocksRequest{
+		FilterNamespaces: []string{"2", "1", "2", "1"}, IncludeReadWriteSets: true,
+	}
+	stream, err := env.client.StreamBlocks(t.Context(), req)
+	require.NoError(t, err)
+	allStream, err := env.client.StreamBlocks(t.Context(), &committerpb.StreamBlocksRequest{IncludeReadWriteSets: true})
+	require.NoError(t, err)
+
+	var subscription *blockStream
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		env.n.blockStreamsMu.RLock()
+		defer env.n.blockStreamsMu.RUnlock()
+		require.Len(ct, env.n.blockStreams, 2)
+		for _, candidate := range env.n.blockStreams {
+			if len(candidate.filterNamespaces) > 0 {
+				subscription = candidate
+			}
+		}
+		require.NotNil(ct, subscription)
+	}, 10*time.Second, 100*time.Millisecond)
+	require.Equal(t, []string{"2", "1"}, subscription.filterNamespaces)
+	require.Equal(t, []string{"2", "1", "2", "1"}, req.FilterNamespaces)
+
+	block := versionTestBlock()
+	env.committedBlockWithTxsQueue.Write(block)
+	event, err := stream.Recv()
+	require.NoError(t, err)
+	require.Len(t, event.Events, 1)
+	txEvent := event.Events[0]
+	require.Len(t, txEvent.Namespaces, 2)
+	test.RequireProtoEqual(t, block.txs[0].Content.Namespaces[1], txEvent.Namespaces[0])
+	test.RequireProtoEqual(t, block.txs[0].Content.Namespaces[0], txEvent.Namespaces[1])
+	require.Len(t, txEvent.CommittedWriteVersions, 2)
+	require.Equal(t, "2", txEvent.CommittedWriteVersions[0].NsId)
+	require.Equal(t, "1", txEvent.CommittedWriteVersions[1].NsId)
+
+	allEvent, err := allStream.Recv()
+	require.NoError(t, err)
+	require.Len(t, allEvent.Events, 1)
+	test.RequireProtoElementsMatch(t, txEvent.CommittedWriteVersions, allEvent.Events[0].CommittedWriteVersions)
+}
+
+func TestCommittedVersionsSharedAcrossSubscribers(t *testing.T) {
 	t.Parallel()
 	block := versionTestBlock()
 	before := proto.Clone(block.txs[0].Content)
+	blind := block.writeVersions[0][0]
+	blindBefore := proto.Clone(blind)
 
-	a := &blockStream{includeReadWriteSets: true, filterNamespaces: []string{"1", "1"}}
-	b := &blockStream{includeReadWriteSets: true, filterNamespaces: []string{"2"}}
-	eventsA := a.filterAndBuildEvents(block)
-	eventsB := b.filterAndBuildEvents(block)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	streams := []*blockStream{
+		{ctx: ctx, cancel: cancel},
+		{includeReadWriteSets: true, ctx: ctx, cancel: cancel},
+		{includeReadWriteSets: true, filterNamespaces: []string{"1"}, ctx: ctx, cancel: cancel},
+		{includeReadWriteSets: true, filterNamespaces: []string{"2"}, ctx: ctx, cancel: cancel},
+	}
+	for _, stream := range streams {
+		stream.blockQueue = make(chan *committedBlockWithTxs, 1)
+	}
 
-	require.Len(t, eventsA[0].CommittedWriteVersions, 1)
-	require.Len(t, eventsB[0].CommittedWriteVersions, 1)
-	require.Equal(t, "2", eventsB[0].CommittedWriteVersions[0].NsId)
+	n := &notifier{blockStreams: streams, streamWriteTimeout: time.Second}
+	n.dispatchBlockToStreams(t.Context(), block)
 
-	eventsA[0].CommittedWriteVersions[0].Writes[0].Version = 99
-	require.Zero(t, eventsB[0].CommittedWriteVersions[0].Writes[0].Version)
-	require.True(t, proto.Equal(before, block.txs[0].Content))
-	require.EqualValues(t, 4, block.blindWriteVersions[0][0].Writes[0].Version)
+	unfiltered := (&blockStream{includeReadWriteSets: true}).filterAndBuildEvents(block)
+	require.Len(t, unfiltered, 1)
+	versionsBefore := proto.Clone(unfiltered[0])
+
+	events := make([]*committerpb.TxEvent, len(streams))
+	for i, stream := range streams {
+		received, ok := channel.NewReader(t.Context(), stream.blockQueue).ReadWithTimeout(time.Second)
+		require.True(t, ok)
+		require.Same(t, block, received)
+
+		filtered := stream.filterAndBuildEvents(received)
+		require.Len(t, filtered, 1)
+		events[i] = filtered[0]
+	}
+
+	require.Empty(t, events[0].CommittedWriteVersions)
+	require.Len(t, events[1].CommittedWriteVersions, 2)
+
+	require.Len(t, events[2].Namespaces, 1)
+	require.Equal(t, "1", events[2].Namespaces[0].NsId)
+	require.Len(t, events[2].CommittedWriteVersions, 1)
+
+	require.Len(t, events[3].Namespaces, 1)
+	require.Equal(t, "2", events[3].Namespaces[0].NsId)
+	require.Len(t, events[3].CommittedWriteVersions, 1)
+
+	require.Same(t, events[1].CommittedWriteVersions[0], events[2].CommittedWriteVersions[0])
+	require.Same(t, events[1].CommittedWriteVersions[1], events[3].CommittedWriteVersions[0])
+
+	test.RequireProtoEqual(t, versionsBefore, events[1])
+	test.RequireProtoEqual(t, before, block.txs[0].Content)
+	test.RequireProtoEqual(t, blindBefore, blind)
+	require.NotSame(t, blind, block.writeVersions[0][0])
+	require.Same(t, blind.Writes[0], block.writeVersions[0][0].Writes[0])
 }
 
 func TestCommittedVersionOmission(t *testing.T) {
@@ -850,10 +934,10 @@ func TestCommittedVersionOmission(t *testing.T) {
 			name: "committed-with-versions", status: committerpb.Status_COMMITTED, include: true,
 			expectedVersions: []*committerpb.NamespaceWriteVersions{
 				{NsId: "1", Writes: []*committerpb.CommittedWriteVersion{
-					{Key: []byte("rw"), Version: 3}, {Key: []byte("bw"), Version: 4},
+					{Key: []byte("bw"), Version: 4}, {Key: []byte("rw"), Version: 3},
 				}},
 				{NsId: "2", Writes: []*committerpb.CommittedWriteVersion{
-					{Key: []byte("rw"), Version: 0}, {Key: []byte("bw"), Version: 0},
+					{Key: []byte("bw"), Version: 0}, {Key: []byte("rw"), Version: 0},
 				}},
 			},
 		},
@@ -869,6 +953,7 @@ func TestCommittedVersionOmission(t *testing.T) {
 			t.Parallel()
 			block := versionTestBlock()
 			block.statuses[0] = tc.status
+			prepareVersionTestBlock(t, block)
 
 			events := (&blockStream{includeReadWriteSets: tc.include}).filterAndBuildEvents(block)
 
@@ -878,52 +963,48 @@ func TestCommittedVersionOmission(t *testing.T) {
 	}
 }
 
-func TestCommittedVersionsWithoutBlindMetadata(t *testing.T) {
+func TestCommittedVersionsWithoutBlindVersions(t *testing.T) {
 	t.Parallel()
-	block := versionTestBlock()
-	block.blindWriteVersions[0] = nil
+	for _, tc := range []struct {
+		name        string
+		regularOnly bool
+	}{
+		{name: "missing-blind-feedback"},
+		{name: "regular-only", regularOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			block := versionTestBlock()
+			block.writeVersions[0] = nil
+			if tc.regularOnly {
+				for _, ns := range block.txs[0].Content.Namespaces {
+					ns.BlindWrites = nil
+				}
+			}
+			prepareVersionTestBlock(t, block)
 
-	events := (&blockStream{includeReadWriteSets: true}).filterAndBuildEvents(block)
-
-	require.Len(t, events[0].CommittedWriteVersions, 2)
-	for _, ns := range events[0].CommittedWriteVersions {
-		require.Len(t, ns.Writes, 1)
-		require.Equal(t, []byte("rw"), ns.Writes[0].Key)
+			events := (&blockStream{includeReadWriteSets: true}).filterAndBuildEvents(block)
+			require.Len(t, events, 1)
+			require.Len(t, events[0].CommittedWriteVersions, 2)
+			for _, ns := range events[0].CommittedWriteVersions {
+				require.Len(t, ns.Writes, 1)
+				require.Equal(t, []byte("rw"), ns.Writes[0].Key)
+			}
+		})
 	}
-
-	for _, ns := range block.txs[0].Content.Namespaces {
-		ns.BlindWrites = nil
-	}
-	events = (&blockStream{includeReadWriteSets: true}).filterAndBuildEvents(block)
-	require.Len(t, events[0].CommittedWriteVersions, 2)
 }
 
-func TestCommittedVersionsIgnoreUnmatchedMetadata(t *testing.T) {
-	t.Parallel()
-	block := versionTestBlock()
-	block.blindWriteVersions[0] = append(block.blindWriteVersions[0],
-		&committerpb.NamespaceWriteVersions{NsId: "unknown", Writes: []*committerpb.CommittedWriteVersion{
-			{Key: []byte("bw"), Version: 99},
-		}})
-
-	events := (&blockStream{includeReadWriteSets: true, filterNamespaces: []string{"2"}}).filterAndBuildEvents(block)
-
-	require.Len(t, events, 1)
-	require.Len(t, events[0].CommittedWriteVersions, 1)
-	require.Equal(t, "2", events[0].CommittedWriteVersions[0].NsId)
-	require.Zero(t, events[0].CommittedWriteVersions[0].Writes[1].Version)
-}
-
-func TestCommittedVersionsPreserveWriteOrder(t *testing.T) {
+func TestCommittedVersionsAppendRegularWrites(t *testing.T) {
 	t.Parallel()
 	block := versionTestBlock()
 	ns := block.txs[0].Content.Namespaces[0]
 	ns.BlindWrites = append(ns.BlindWrites, &applicationpb.Write{Key: []byte("second")})
-	blind := block.blindWriteVersions[0]
+	blind := block.writeVersions[0]
 	blind[0].Writes = append([]*committerpb.CommittedWriteVersion{
 		{Key: []byte("second"), Version: 7},
 	}, blind[0].Writes...)
 	blind[0], blind[1] = blind[1], blind[0]
+	prepareVersionTestBlock(t, block)
 
 	events := (&blockStream{includeReadWriteSets: true}).filterAndBuildEvents(block)
 
@@ -932,11 +1013,67 @@ func TestCommittedVersionsPreserveWriteOrder(t *testing.T) {
 	test.RequireProtoEqual(t, &committerpb.NamespaceWriteVersions{
 		NsId: "1",
 		Writes: []*committerpb.CommittedWriteVersion{
-			{Key: []byte("rw"), Version: 3},
-			{Key: []byte("bw"), Version: 4},
 			{Key: []byte("second"), Version: 7},
+			{Key: []byte("bw"), Version: 4},
+			{Key: []byte("rw"), Version: 3},
 		},
-	}, events[0].CommittedWriteVersions[0])
+	}, events[0].CommittedWriteVersions[1])
+}
+
+func TestCommittedVersionPreparationSkipsUnusedVersions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		includes  []bool
+		cancelAll bool
+	}{
+		{name: "no-subscribers"},
+		{name: "status-only", includes: []bool{false, false}},
+		{name: "canceled-subscribers", includes: []bool{true, false}, cancelAll: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			block := versionTestBlock()
+			blind := block.writeVersions[0][0]
+
+			streams := make([]*blockStream, len(tc.includes))
+			for i, include := range tc.includes {
+				ctx, cancel := context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				if tc.cancelAll {
+					cancel()
+				}
+				streams[i] = &blockStream{includeReadWriteSets: include, ctx: ctx}
+			}
+
+			block.prepareWriteVersions(streams)
+			require.Same(t, blind, block.writeVersions[0][0])
+			require.Len(t, blind.Writes, 1)
+		})
+	}
+}
+
+func TestCommittedVersionsSkipCanceledSubscribers(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	stream := &blockStream{
+		includeReadWriteSets: true, ctx: ctx, cancel: cancel,
+		blockQueue: make(chan *committedBlockWithTxs, 1),
+	}
+	n := &notifier{blockStreams: []*blockStream{stream}, streamWriteTimeout: time.Second}
+	block := versionTestBlock()
+	// A canceled context and a writable queue are both ready in the dispatch select.
+	for range 100 {
+		n.dispatchBlockToStreams(t.Context(), block)
+	}
+
+	require.Empty(t, stream.blockQueue)
+}
+
+func prepareVersionTestBlock(tb testing.TB, block *committedBlockWithTxs) {
+	tb.Helper()
+	block.prepareWriteVersions([]*blockStream{{includeReadWriteSets: true, ctx: tb.Context()}})
 }
 
 func versionTestBlock() *committedBlockWithTxs {
@@ -958,7 +1095,7 @@ func versionTestBlock() *committedBlockWithTxs {
 			},
 		}}},
 		statuses: []committerpb.Status{committerpb.Status_COMMITTED},
-		blindWriteVersions: [][]*committerpb.NamespaceWriteVersions{{
+		writeVersions: [][]*committerpb.NamespaceWriteVersions{{
 			{
 				NsId:   "1",
 				Writes: []*committerpb.CommittedWriteVersion{{Key: []byte("bw"), Version: 4}},
@@ -972,6 +1109,7 @@ func versionTestBlock() *committedBlockWithTxs {
 }
 
 func BenchmarkCommittedVersionsSubscribers(b *testing.B) {
+	flogging.ActivateSpec("fatal")
 	for _, subscribers := range []int{1, 8, 32} {
 		for _, include := range []bool{false, true} {
 			b.Run(fmt.Sprintf("subscribers=%d/include=%t", subscribers, include), func(b *testing.B) {
@@ -985,23 +1123,27 @@ func benchmarkCommittedVersionSubscribers(b *testing.B, subscribers int, include
 	b.Helper()
 	block := versionTestBlock()
 	tx := block.txs[0]
-	blind := block.blindWriteVersions[0]
+	blind := block.writeVersions[0]
 	block.txs = make([]*servicepb.TxWithRef, 100)
 	block.statuses = make([]committerpb.Status, 100)
-	block.blindWriteVersions = make([][]*committerpb.NamespaceWriteVersions, 100)
+	block.writeVersions = make([][]*committerpb.NamespaceWriteVersions, 100)
 	for i := range block.txs {
 		block.txs[i] = tx
 		block.statuses[i] = committerpb.Status_COMMITTED
-		block.blindWriteVersions[i] = blind
+		block.writeVersions[i] = blind
 	}
 
 	streams := make([]*blockStream, subscribers)
 	for i := range streams {
-		streams[i] = &blockStream{includeReadWriteSets: include}
+		streams[i] = &blockStream{includeReadWriteSets: include, ctx: b.Context()}
 	}
 
+	writeVersions := block.writeVersions
 	b.ReportAllocs()
 	for b.Loop() {
+		// Each iteration represents a new block, including its one-time construction cost.
+		block.writeVersions = writeVersions
+		block.prepareWriteVersions(streams)
 		for _, stream := range streams {
 			stream.filterAndBuildEvents(block)
 		}

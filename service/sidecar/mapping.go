@@ -445,13 +445,15 @@ func (b *blockWithStatus) holds(ref *committerpb.TxRef) bool {
 	return int(ref.TxNum) < len(b.txs) && b.txs[ref.TxNum].Ref.TxId == ref.TxId
 }
 
-func (b *blockWithStatus) setFinalStatus(txNum uint32, status committerpb.Status,
-	blind []*committerpb.NamespaceWriteVersions,
+func (b *blockWithStatus) setFinalStatus(
+	txNum uint32, status committerpb.Status, blind []*committerpb.NamespaceWriteVersions,
 ) error {
 	if b.txStatus[txNum] != statusNotYetValidated {
 		// This can never occur unless there is a bug in the relay or the coordinator.
 		return errors.Newf("two results for a TX [blockNum: %d, txNum: %d]", b.block.Header.Number, txNum)
 	}
+	// The in-order processor may publish the block once pendingCount reaches zero.
+	// Store versions and status before the decrement so the published block has both.
 	b.blindWriteVersions[txNum] = blind
 	b.txStatus[txNum] = status
 	b.pendingCount.Add(-1)

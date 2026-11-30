@@ -67,7 +67,7 @@ func RequireStreamBlocks( //nolint:revive // argument-limit.
 	status []committerpb.Status,
 ) *committerpb.BlockEvent {
 	t.Helper()
-	received := ReceiveStreamBlockEvents(t, stream, expectedHeader, txIDs, status)
+	received := RequireStreamBlockStatuses(t, stream, expectedHeader, txIDs, status)
 
 	expected := expectedStreamTxEvents(expectedHeader.GetNumber(), txIDs, status)
 	test.RequireProtoElementsMatch(t, expected, received.Events)
@@ -75,8 +75,8 @@ func RequireStreamBlocks( //nolint:revive // argument-limit.
 	return received
 }
 
-// ReceiveStreamBlockEvents checks header and statuses; callers assert requested event payloads separately.
-func ReceiveStreamBlockEvents( //nolint:revive // argument-limit.
+// RequireStreamBlockStatuses checks the header, refs and statuses; callers assert requested payloads separately.
+func RequireStreamBlockStatuses( //nolint:revive // argument-limit.
 	t *testing.T,
 	stream committerpb.SidecarService_StreamBlocksClient,
 	expectedHeader *common.BlockHeader,

@@ -80,8 +80,8 @@ func TestLiveCommittedWriteVersions(t *testing.T) {
 	require.Empty(t, c.LastStreamBlockEvent.Events[0].CommittedWriteVersions)
 	require.Equal(t, before, c.DBEnv.FetchKeys(t, "1", [][]byte{[]byte("rw"), []byte("bw")}))
 
-	// Step 5: Commit a regular-only write without blind metadata.
-	t.Log("Step 5: Commit a regular-only write without blind metadata.")
+	// Step 5: Commit a regular-only write without blind-write versions.
+	t.Log("Step 5: Commit a regular-only write without blind-write versions.")
 	c.MakeAndSendTransactionsToOrderer(t, [][]*applicationpb.TxNamespace{{
 		{
 			NsId:       "1",

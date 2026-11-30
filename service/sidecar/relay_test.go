@@ -777,13 +777,13 @@ func TestRelayStatusRouting(t *testing.T) {
 
 	streamBlock, ok := channel.NewReader(gCtx, streamBlocks).Read()
 	require.True(t, ok)
-	require.Len(t, streamBlock.blindWriteVersions, len(applied))
+	require.Len(t, streamBlock.writeVersions, len(applied))
 	for i, status := range applied {
 		if status.Status != committerpb.Status_COMMITTED {
-			require.Empty(t, streamBlock.blindWriteVersions[i])
+			require.Empty(t, streamBlock.writeVersions[i])
 			continue
 		}
-		test.RequireProtoElementsMatch(t, results[len(dropped)+i].BlindWriteVersions, streamBlock.blindWriteVersions[i])
+		test.RequireProtoElementsMatch(t, results[len(dropped)+i].BlindWriteVersions, streamBlock.writeVersions[i])
 	}
 
 	cancel()

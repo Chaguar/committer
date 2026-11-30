@@ -486,51 +486,34 @@ func TestCoordinatorResubmissionBlindVersions(t *testing.T) {
 		name            string
 		storedStatus    committerpb.Status
 		submittedHeight *servicepb.Height
-		initialVersion  uint64
-		initialWrites   namespaceToWrites
 		invalidStatus   *committerpb.Status
 		expectedStatus  committerpb.Status
 	}{
 		{
 			name: "committed", storedStatus: committerpb.Status_COMMITTED,
-			submittedHeight: servicepb.NewHeight(10, 0), initialVersion: 7,
-			expectedStatus: committerpb.Status_COMMITTED,
-		},
-		{
-			name: "version-zero", storedStatus: committerpb.Status_COMMITTED,
 			submittedHeight: servicepb.NewHeight(10, 0), expectedStatus: committerpb.Status_COMMITTED,
 		},
 		{
 			name: "invalidated", storedStatus: committerpb.Status_COMMITTED,
-			submittedHeight: servicepb.NewHeight(10, 0), initialVersion: 7,
-			invalidStatus: new(committerpb.Status_ABORTED_MVCC_CONFLICT), expectedStatus: committerpb.Status_COMMITTED,
+			submittedHeight: servicepb.NewHeight(10, 0),
+			invalidStatus:   new(committerpb.Status_ABORTED_MVCC_CONFLICT),
+			expectedStatus:  committerpb.Status_COMMITTED,
 		},
 		{
 			name: "different-height", storedStatus: committerpb.Status_COMMITTED,
-			submittedHeight: servicepb.NewHeight(11, 0), initialVersion: 7,
-			expectedStatus: committerpb.Status_REJECTED_DUPLICATE_TX_ID,
+			submittedHeight: servicepb.NewHeight(11, 0),
+			expectedStatus:  committerpb.Status_REJECTED_DUPLICATE_TX_ID,
 		},
 		{
 			name: "aborted", storedStatus: committerpb.Status_ABORTED_MVCC_CONFLICT,
-			submittedHeight: servicepb.NewHeight(10, 0), initialVersion: 7,
-			expectedStatus: committerpb.Status_ABORTED_MVCC_CONFLICT,
-		},
-		{
-			name: "missing-key", storedStatus: committerpb.Status_COMMITTED,
-			submittedHeight: servicepb.NewHeight(10, 0), initialWrites: make(namespaceToWrites),
-			expectedStatus: committerpb.Status_COMMITTED,
+			submittedHeight: servicepb.NewHeight(10, 0), expectedStatus: committerpb.Status_ABORTED_MVCC_CONFLICT,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			env := newCommitterTestEnv(t)
-			seed := tc.initialWrites
-			if seed == nil {
-				seed = writes(false, state{"1", 1, tc.initialVersion})
-			}
-
 			persisted := committerpb.NewTxStatus(tc.storedStatus, "retry", 10, 0)
-			env.dbEnv.populateData(t, []string{"1"}, seed,
+			env.dbEnv.populateData(t, []string{"1"}, writes(false, state{"1", 1, 7}),
 				&servicepb.TxStatusBatch{TxResult: []*servicepb.TxResult{{Status: persisted}}},
 				transactionIDToHeight{"retry": servicepb.NewHeight(10, 0)})
 

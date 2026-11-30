@@ -76,10 +76,13 @@ type (
 	// for streaming to StreamBlocks clients. This is a clean interface
 	// that separates the notifier from relay's internal blockWithStatus structure.
 	committedBlockWithTxs struct {
-		header             *common.BlockHeader
-		txs                []*servicepb.TxWithRef
-		statuses           []committerpb.Status
-		blindWriteVersions [][]*committerpb.NamespaceWriteVersions
+		header   *common.BlockHeader
+		txs      []*servicepb.TxWithRef
+		statuses []committerpb.Status
+
+		// Relay supplies blind versions; preparation appends regular versions before fanout.
+		// Recovery may omit blind versions.
+		writeVersions [][]*committerpb.NamespaceWriteVersions
 	}
 
 	// blockStream represents a single StreamBlocks client subscription.
@@ -237,9 +240,17 @@ func (n *notifier) StreamBlocks(
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
 
+	// Deduplicate once per subscription, preserving the requested namespace order.
+	namespaceFilters := make([]string, 0, len(req.FilterNamespaces))
+	for _, nsID := range req.FilterNamespaces {
+		if !slices.Contains(namespaceFilters, nsID) {
+			namespaceFilters = append(namespaceFilters, nsID)
+		}
+	}
+
 	// Create stream state with filters from request
 	s := &blockStream{
-		filterNamespaces:     req.FilterNamespaces,
+		filterNamespaces:     namespaceFilters,
 		filterStatuses:       req.FilterStatus,
 		includeReadWriteSets: req.IncludeReadWriteSets,
 		includeEndorsements:  req.IncludeEndorsements,
@@ -385,8 +396,15 @@ func (n *notifier) dispatchBlockToStreams(ctx context.Context, block *committedB
 	streams := n.blockStreams
 	n.blockStreamsMu.RUnlock()
 
-	// Write to each stream's channel with configured timeout
+	block.prepareWriteVersions(streams)
+
+	// Published version messages are shared across subscribers and must remain read-only.
 	for _, stream := range streams {
+		// Canceled streams may have no prepared versions; never enqueue a block for them.
+		if stream.ctx.Err() != nil {
+			continue
+		}
+
 		select {
 		case <-ctx.Done():
 			return
@@ -434,6 +452,34 @@ func (n *notifier) unregisterBlockStream(stream *blockStream) {
 	n.blockStreams = streams
 }
 
+// prepareWriteVersions must be called once, before the block is published to any subscriber.
+func (b *committedBlockWithTxs) prepareWriteVersions(streams []*blockStream) {
+	includeVersions := false
+
+	for _, stream := range streams {
+		if stream.includeReadWriteSets && stream.ctx.Err() == nil {
+			includeVersions = true
+			break
+		}
+	}
+
+	if !includeVersions {
+		return
+	}
+
+	writeVersions := make([][]*committerpb.NamespaceWriteVersions, len(b.txs))
+
+	for i, tx := range b.txs {
+		if b.statuses[i] != committerpb.Status_COMMITTED {
+			continue
+		}
+
+		writeVersions[i] = appendRegularWriteVersions(tx.Content.Namespaces, b.writeVersions[i])
+	}
+
+	b.writeVersions = writeVersions
+}
+
 // streamWorker runs in its own goroutine for each StreamBlocks client.
 // It receives committed blocks from the blockQueue, filters and enriches them
 // according to the stream's configuration, and sends the results to the client.
@@ -475,35 +521,23 @@ func (s *blockStream) filterAndBuildEvents(
 			continue // Filtered out by namespace
 		}
 
-		events = append(events, s.buildTxEvent(block, i, matchingNamespaces))
+		event := &committerpb.TxEvent{Ref: tx.Ref, Status: status}
+		if s.includeReadWriteSets {
+			event.Namespaces = matchingNamespaces
+			event.CommittedWriteVersions = filterCommittedWriteVersions(
+				block.writeVersions[i], s.filterNamespaces,
+			)
+		}
+		if s.includeEndorsements {
+			event.Endorsements = tx.Content.Endorsements
+		}
+		if s.includeMetadata {
+			event.Metadata = tx.Content.Metadata
+		}
+		events = append(events, event)
 	}
 
 	return events
-}
-
-func (s *blockStream) buildTxEvent(block *committedBlockWithTxs, index int,
-	namespaces []*applicationpb.TxNamespace,
-) *committerpb.TxEvent {
-	tx := block.txs[index]
-	status := block.statuses[index]
-	event := &committerpb.TxEvent{Ref: tx.Ref, Status: status}
-
-	if s.includeReadWriteSets {
-		event.Namespaces = namespaces
-		if status == committerpb.Status_COMMITTED {
-			event.CommittedWriteVersions = buildCommittedWriteVersions(namespaces, block.blindWriteVersions[index])
-		}
-	}
-
-	if s.includeEndorsements {
-		event.Endorsements = tx.Content.Endorsements
-	}
-
-	if s.includeMetadata {
-		event.Metadata = tx.Content.Metadata
-	}
-
-	return event
 }
 
 func filterNamespaces(
@@ -527,61 +561,85 @@ func filterNamespaces(
 		if idx < 0 {
 			continue
 		}
-		if slices.Contains(matchingNamespaces, allNamespaces[idx]) {
-			continue
-		}
 		matchingNamespaces = append(matchingNamespaces, allNamespaces[idx])
 	}
 	return matchingNamespaces
 }
 
-type writeVersionKey struct {
-	namespace string
-	key       string
-}
-
-// buildCommittedWriteVersions associates available results with validated original writes.
-func buildCommittedWriteVersions(namespaces []*applicationpb.TxNamespace,
-	blind []*committerpb.NamespaceWriteVersions,
+func filterCommittedWriteVersions(
+	versions []*committerpb.NamespaceWriteVersions, namespaceFilters []string,
 ) []*committerpb.NamespaceWriteVersions {
-	// Recovery and regular-only transactions carry no blind versions; skip the map allocation.
-	var assigned map[writeVersionKey]uint64
-	if len(blind) > 0 {
-		assigned = make(map[writeVersionKey]uint64)
+	if len(versions) == 0 || len(namespaceFilters) == 0 {
+		return versions
 	}
-	for _, ns := range blind {
-		for _, write := range ns.Writes {
-			assigned[writeVersionKey{namespace: ns.NsId, key: string(write.Key)}] = write.Version
+
+	matching := make([]*committerpb.NamespaceWriteVersions, 0, min(len(versions), len(namespaceFilters)))
+
+	for _, nsID := range namespaceFilters {
+		for _, ns := range versions {
+			if ns.NsId == nsID {
+				matching = append(matching, ns)
+				break
+			}
 		}
 	}
 
-	results := make([]*committerpb.NamespaceWriteVersions, 0, len(namespaces))
+	return matching
+}
+
+func appendRegularWriteVersions(
+	namespaces []*applicationpb.TxNamespace, versions []*committerpb.NamespaceWriteVersions,
+) []*committerpb.NamespaceWriteVersions {
+	// Own the namespace slice before replacing or extending its entries.
+	results := slices.Clone(versions)
+
 	for _, ns := range namespaces {
-		result := buildNamespaceWriteVersions(ns, assigned)
-		if len(result.Writes) > 0 {
-			results = append(results, result)
+		if len(ns.ReadWrites) == 0 {
+			continue
+		}
+
+		index := -1
+		for i, existing := range results {
+			if existing.NsId == ns.NsId {
+				index = i
+				break
+			}
+		}
+
+		if index >= 0 {
+			results[index] = appendNamespaceRegularWriteVersions(ns, results[index])
+		} else {
+			results = append(results, appendNamespaceRegularWriteVersions(ns, nil))
 		}
 	}
 
 	return results
 }
 
-func buildNamespaceWriteVersions(ns *applicationpb.TxNamespace, assigned map[writeVersionKey]uint64,
+func appendNamespaceRegularWriteVersions(
+	ns *applicationpb.TxNamespace, existing *committerpb.NamespaceWriteVersions,
 ) *committerpb.NamespaceWriteVersions {
-	result := &committerpb.NamespaceWriteVersions{NsId: ns.NsId}
+	count := len(ns.ReadWrites)
+	if existing != nil {
+		count += len(existing.Writes)
+	}
+
+	result := &committerpb.NamespaceWriteVersions{
+		NsId: ns.NsId, Writes: make([]*committerpb.CommittedWriteVersion, 0, count),
+	}
+
+	// Copy the container so appending regular writes cannot mutate borrowed VC messages.
+	if existing != nil {
+		result.Writes = append(result.Writes, existing.Writes...)
+	}
+
 	for _, write := range ns.ReadWrites {
 		version := uint64(0)
 		if write.Version != nil {
 			version = *write.Version + 1
 		}
-		result.Writes = append(result.Writes, &committerpb.CommittedWriteVersion{Key: write.Key, Version: version})
-	}
 
-	for _, write := range ns.BlindWrites {
-		version, present := assigned[writeVersionKey{namespace: ns.NsId, key: string(write.Key)}]
-		if present {
-			result.Writes = append(result.Writes, &committerpb.CommittedWriteVersion{Key: write.Key, Version: version})
-		}
+		result.Writes = append(result.Writes, &committerpb.CommittedWriteVersion{Key: write.Key, Version: version})
 	}
 
 	return result

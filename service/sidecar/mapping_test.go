@@ -914,7 +914,7 @@ func TestFinalStatusPublishesBlindVersions(t *testing.T) {
 		txStatus: make([]committerpb.Status, 1), blindWriteVersions: make([][]*committerpb.NamespaceWriteVersions, 1),
 	}
 	block.pendingCount.Store(1)
-	versions := versionTestBlock().blindWriteVersions[0]
+	versions := versionTestBlock().writeVersions[0]
 
 	require.NoError(t, block.setFinalStatus(0, committerpb.Status_COMMITTED, versions))
 	require.Zero(t, block.pendingCount.Load())

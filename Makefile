@@ -87,7 +87,7 @@ cmd            ?=
 # An error will occur if neither container engine is installed.
 docker_cmd ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || \
 							echo podman || { echo "Error: Neither Docker nor Podman is installed." >&2; exit 1; })
-image_namespace=docker.io/chaguar
+image_namespace=docker.io/lfdtchaguar
 
 # Set these parameters to compile to a specific os/arch
 # E.g., make build-local os=linux arch=amd64

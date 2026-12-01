@@ -10,7 +10,7 @@ import (
 	"github.com/Chaguar/common/api/committerpb"
 )
 
-// NewTxResults wraps status-only responses without adding version metadata.
+// NewTxResults wraps status-only responses without adding blind-write versions.
 func NewTxResults(statuses []*committerpb.TxStatus) []*TxResult {
 	if statuses == nil {
 		return nil

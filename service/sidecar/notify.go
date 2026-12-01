@@ -590,26 +590,21 @@ func filterCommittedWriteVersions(
 func appendRegularWriteVersions(
 	namespaces []*applicationpb.TxNamespace, versions []*committerpb.NamespaceWriteVersions,
 ) []*committerpb.NamespaceWriteVersions {
-	// Own the namespace slice before replacing or extending its entries.
-	results := slices.Clone(versions)
+	results := make([]*committerpb.NamespaceWriteVersions, 0, len(namespaces))
 
 	for _, ns := range namespaces {
-		if len(ns.ReadWrites) == 0 {
-			continue
-		}
-
-		index := -1
-		for i, existing := range results {
+		var blind *committerpb.NamespaceWriteVersions
+		for _, existing := range versions {
 			if existing.NsId == ns.NsId {
-				index = i
+				blind = existing
 				break
 			}
 		}
 
-		if index >= 0 {
-			results[index] = appendNamespaceRegularWriteVersions(ns, results[index])
-		} else {
-			results = append(results, appendNamespaceRegularWriteVersions(ns, nil))
+		if len(ns.ReadWrites) > 0 {
+			results = append(results, appendNamespaceRegularWriteVersions(ns, blind))
+		} else if blind != nil {
+			results = append(results, blind)
 		}
 	}
 

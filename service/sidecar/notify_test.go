@@ -1004,12 +1004,19 @@ func TestCommittedVersionsAppendRegularWrites(t *testing.T) {
 		{Key: []byte("second"), Version: 7},
 	}, blind[0].Writes...)
 	blind[0], blind[1] = blind[1], blind[0]
+	block.txs[0].Content.Namespaces[1].ReadWrites = nil
+	block.txs[0].Content.Namespaces = append(block.txs[0].Content.Namespaces,
+		&applicationpb.TxNamespace{
+			NsId: "3", ReadWrites: []*applicationpb.ReadWrite{{Key: []byte("regular-only")}},
+		},
+		&applicationpb.TxNamespace{NsId: "4"},
+	)
 	prepareVersionTestBlock(t, block)
 
 	events := (&blockStream{includeReadWriteSets: true}).filterAndBuildEvents(block)
 
 	require.Len(t, events, 1)
-	require.Len(t, events[0].CommittedWriteVersions, 2)
+	require.Len(t, events[0].CommittedWriteVersions, 3)
 	test.RequireProtoEqual(t, &committerpb.NamespaceWriteVersions{
 		NsId: "1",
 		Writes: []*committerpb.CommittedWriteVersion{
@@ -1017,7 +1024,11 @@ func TestCommittedVersionsAppendRegularWrites(t *testing.T) {
 			{Key: []byte("bw"), Version: 4},
 			{Key: []byte("rw"), Version: 3},
 		},
-	}, events[0].CommittedWriteVersions[1])
+	}, events[0].CommittedWriteVersions[0])
+	require.Same(t, blind[0], events[0].CommittedWriteVersions[1])
+	test.RequireProtoEqual(t, &committerpb.NamespaceWriteVersions{
+		NsId: "3", Writes: []*committerpb.CommittedWriteVersion{{Key: []byte("regular-only"), Version: 0}},
+	}, events[0].CommittedWriteVersions[2])
 }
 
 func TestCommittedVersionPreparationSkipsUnusedVersions(t *testing.T) {

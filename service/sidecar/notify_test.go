@@ -1005,7 +1005,8 @@ func TestCommittedVersionsAppendRegularWrites(t *testing.T) {
 	}, blind[0].Writes...)
 	blind[0], blind[1] = blind[1], blind[0]
 	block.txs[0].Content.Namespaces[1].ReadWrites = nil
-	block.txs[0].Content.Namespaces = append(block.txs[0].Content.Namespaces,
+	block.txs[0].Content.Namespaces = append(
+		block.txs[0].Content.Namespaces,
 		&applicationpb.TxNamespace{
 			NsId: "3", ReadWrites: []*applicationpb.ReadWrite{{Key: []byte("regular-only")}},
 		},

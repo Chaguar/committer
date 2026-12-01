@@ -496,10 +496,10 @@ func TestGRPCStatusCode(t *testing.T) {
 	env := newValidatorAndCommitServiceTestEnvWithClient(t, nil)
 	c := env.commonClient
 
-	ctx, _ := createContext(t)
-
+	// Parallel subtests can wait longer than the RPC timeout before they resume.
 	t.Run("GetTransactionsStatus returns an invalid argument error", func(t *testing.T) {
 		t.Parallel()
+		ctx, _ := createContext(t)
 		ret, err := c.GetTransactionsStatus(ctx, nil)
 		requireGRPCErrorCode(t, codes.InvalidArgument, err, ret)
 	})
@@ -513,25 +513,25 @@ func TestGRPCStatusCode(t *testing.T) {
 
 	testCases := []struct {
 		name string
-		fn   func() (any, error)
+		fn   func(context.Context) (any, error)
 	}{
 		{
 			name: "SetLastCommittedBlockNumber returns an internal error",
-			fn: func() (any, error) {
+			fn: func(ctx context.Context) (any, error) {
 				return c.SetLastCommittedBlockNumber(ctx, &servicepb.BlockRef{Number: 1})
 			},
 		},
 		{
 			name: "GetNextBlockNumberToCommit returns an internal error",
-			fn:   func() (any, error) { return c.GetNextBlockNumberToCommit(ctx, nil) },
+			fn:   func(ctx context.Context) (any, error) { return c.GetNextBlockNumberToCommit(ctx, nil) },
 		},
 		{
 			name: "GetPolicies returns an internal error",
-			fn:   func() (any, error) { return c.GetNamespacePolicies(ctx, nil) },
+			fn:   func(ctx context.Context) (any, error) { return c.GetNamespacePolicies(ctx, nil) },
 		},
 		{
 			name: "GetTransactionsStatus returns an internal error",
-			fn: func() (any, error) {
+			fn: func(ctx context.Context) (any, error) {
 				return c.GetTransactionsStatus(ctx, &committerpb.TxIDsBatch{TxIds: []string{"t1"}})
 			},
 		},
@@ -540,7 +540,8 @@ func TestGRPCStatusCode(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ret, err := tc.fn()
+			ctx, _ := createContext(t)
+			ret, err := tc.fn(ctx)
 			requireGRPCErrorCode(t, codes.Internal, err, ret)
 		})
 	}

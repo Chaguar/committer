@@ -548,8 +548,8 @@ func TestGRPCStatusCode(t *testing.T) {
 
 func requireGRPCErrorCode(t *testing.T, code codes.Code, err error, ret any) {
 	t.Helper()
-	require.True(t, grpcerror.HasCode(err, code))
 	require.Error(t, err)
+	require.Equal(t, code, grpcerror.GetCode(err), "gRPC error: %v", err)
 	require.Nil(t, ret)
 }
 

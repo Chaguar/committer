@@ -9,6 +9,7 @@ package dependencygraph
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -113,7 +114,7 @@ func BenchmarkDependencyGraph(b *testing.B) {
 					// The main queues.
 					in := make(chan *TransactionBatch, 8)
 					out := make(chan TxNodeBatch, 8)
-					outSets := make(chan []TxNodeBatch, 8)
+					outSets := make(chan []ExecutionLevels, 8)
 					val := make(chan TxNodeBatch, 8)
 
 					// Starts the dependency manager.
@@ -121,7 +122,7 @@ func BenchmarkDependencyGraph(b *testing.B) {
 						m := NewConflictSetManager(&ConflictSetParameters{
 							IncomingTxs:                 in,
 							OutgoingDepFreeConflictSets: outSets,
-							IncomingValidatedTxsNode:    val,
+							IncomingCompletedTxs:        val,
 							NumOfLocalDepConstructors:   tc.workers,
 							WaitingTxsLimit:             20_000_000,
 							PrometheusMetricsProvider:   monitoring.NewProvider(),
@@ -199,7 +200,9 @@ func BenchmarkDependencyGraph(b *testing.B) {
 							if !ok {
 								return
 							}
-							batches = sets
+							for _, levels := range sets {
+								batches = append(batches, slices.Concat(levels...))
+							}
 						} else {
 							batch, ok := outCtx.Read()
 							if !ok {

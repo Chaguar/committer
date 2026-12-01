@@ -203,13 +203,13 @@ func (m *perfMetrics) registerConflictSetMetrics(dm *conflictSetDependencyManage
 		Namespace: namespace,
 		Subsystem: subsystemGlobalDependencyGraph,
 		Name:      "active_conflict_sets",
-		Help:      "Number of conflict sets emitted but not fully validated, including sets queued for output",
+		Help:      "Number of conflict sets ready or sent whose members are not all reported completed",
 	}, dm.activeConflictSetCount)
 	m.gdgOldestActiveConflictSetAgeSeconds = m.provider.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: namespace,
 		Subsystem: subsystemGlobalDependencyGraph,
 		Name:      "oldest_active_conflict_set_age_seconds",
-		Help: "Age in seconds of the oldest emitted conflict set not fully validated, " +
-			"including output queue time; zero if idle",
+		Help: "Age in seconds since the oldest unfinished conflict set became ready for output; " +
+			"includes output wait and partial completion time; zero if none",
 	}, dm.oldestActiveConflictSetAgeSeconds)
 }

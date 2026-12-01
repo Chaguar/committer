@@ -65,10 +65,10 @@ type (
 		// Used by the conflict set dependency manager.
 		// conflictSet is nil before admission and after the set completes.
 		conflictSet *conflictSet
-		// seq is the manager-local arrival order, independent of block and transaction numbers.
+		// seq restores arrival order after waiting sets merge, without using block or transaction numbers.
 		seq uint64
-		// validated is set once the validation status of this transaction is received.
-		validated bool
+		// completed prevents duplicate reports from completing a set before all its members finish.
+		completed bool
 	}
 
 	// TxNodeBatch is a batch of transaction nodes.

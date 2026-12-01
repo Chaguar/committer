@@ -20,11 +20,16 @@ import (
 )
 
 type (
-	// ConflictSetManager emits sets of transactions connected directly or transitively
-	// by read-write, write-read, or write-write conflicts. Members need not conflict
-	// pairwise. Each set follows arrival order, so prerequisites precede dependents.
-	// A transaction depending on an emitted set waits for every member to be validated.
-	// Unlike Manager, this manager delegates within-set sequencing to its consumer.
+	// ExecutionLevels holds the execution levels of one conflict set.
+	// Transactions within a level may run in parallel. Finish every transaction
+	// in a level before starting the next level.
+	ExecutionLevels []TxNodeBatch
+
+	// ConflictSetManager groups transactions that share keys when at least one writes them.
+	// A chain of shared keys can connect members that share no key with each other.
+	// Each set contains ordered execution levels. Transactions in one level may run in parallel.
+	// Finish each level before starting the next. Separate sets may run concurrently.
+	// A transaction depending on a sent set waits until every member is reported completed.
 	ConflictSetManager struct {
 		localDepConstructor   *localDependencyConstructor
 		conflictSetDepManager *conflictSetDependencyManager
@@ -34,22 +39,33 @@ type (
 	// ConflictSetParameters holds the configuration for the conflict set dependency manager.
 	ConflictSetParameters struct {
 		// IncomingTxs is the channel for the manager to receive incoming transactions.
+		// Batch IDs must start at 1 and increase by 1 without gaps or repeats.
+		// For example, batch 3 waits for batch 2; starting at 0 blocks processing.
 		IncomingTxs <-chan *TransactionBatch
-		// OutgoingDepFreeConflictSets is the channel for the manager to send dependency-free
-		// conflict sets. Each inner slice follows batch-ID order, then transaction order
-		// within each batch, without consulting block or transaction numbers.
-		// Separate sets may execute concurrently. Set boundaries and cross-set execution
-		// order can vary with validation-feedback timing.
-		// The consumer owns all emitted slices, but transaction nodes remain shared
-		// with the manager.
-		OutgoingDepFreeConflictSets chan<- []TxNodeBatch
-		// IncomingValidatedTxsNode is the channel for the manager to receive validated
-		// transactions. Every transaction of an emitted conflict set must be reported exactly
-		// once, in any grouping.
-		IncomingValidatedTxsNode <-chan TxNodeBatch
+		// OutgoingDepFreeConflictSets sends sets ready for the consumer to process.
+		// Each set contains ordered levels. Transactions in one level may run in parallel.
+		// Finish every member of a level before starting the next level. Separate sets may
+		// run concurrently. Within a level, transactions follow batch-ID order, then their
+		// positions within each batch. Block and transaction numbers do not affect this order.
+		// Completion timing can change which transactions form a set.
+		// The consumer owns the list of sets, each set's level list, and each level's
+		// transaction list. It may modify or reuse them. Nodes remain shared with the manager.
+		OutgoingDepFreeConflictSets chan<- []ExecutionLevels
+		// IncomingCompletedTxs receives transactions the consumer has finished processing.
+		// Report each member of a received set once, whether processing succeeded or failed.
+		// Report only when its outcome is final and dependent transactions may safely run.
+		// Use the same *TransactionNode pointers received from OutgoingDepFreeConflictSets.
+		// A report may contain part of one level, several levels, or members of several sets,
+		// in any order.
+		// The manager releases a set's slots and lets dependent sets run only after all
+		// its members have been reported. Duplicate reports and reports for rejected nodes
+		// or sets still waiting for dependencies are ignored.
+		IncomingCompletedTxs <-chan TxNodeBatch
 		// NumOfLocalDepConstructors defines the number of local dependency constructors.
 		NumOfLocalDepConstructors int
-		// WaitingTxsLimit defines the maximum number of transactions held by the manager.
+		// WaitingTxsLimit limits admitted transactions whose sets have not completed.
+		// A whole batch is admitted when at least one slot is free, so the count can
+		// exceed this limit by at most the batch size minus one. Queued input is extra.
 		WaitingTxsLimit int
 		// PrometheusMetricsProvider is the provider for Prometheus metrics.
 		PrometheusMetricsProvider *monitoring.Provider
@@ -59,7 +75,7 @@ type (
 	// conflict set is emitted and when it is complete.
 	conflictSetDependencyManager struct {
 		incomingTxsNode      <-chan *transactionNodeBatch
-		outgoingConflictSets chan<- []TxNodeBatch
+		outgoingConflictSets chan<- []ExecutionLevels
 		validatedTxsNode     <-chan TxNodeBatch
 
 		// mu protects detector, ready, seq, active, and every set and its members' conflictSet fields.
@@ -68,7 +84,7 @@ type (
 		// a completed conflict set.
 		detector *dependencyDetector
 		// ready holds emitted conflict sets not yet written to outgoingConflictSets.
-		ready []TxNodeBatch
+		ready []ExecutionLevels
 		// active holds emission times until every member validates, including queued output.
 		active map[*conflictSet]time.Time
 		// seq assigns transaction order after the local constructor orders batches by ID.
@@ -82,7 +98,7 @@ type (
 
 	conflictSetDepConfig struct {
 		incomingTxsNode      <-chan *transactionNodeBatch
-		outgoingConflictSets chan<- []TxNodeBatch
+		outgoingConflictSets chan<- []ExecutionLevels
 		validatedTxsNode     <-chan TxNodeBatch
 		waitingTxsLimit      int
 		metrics              *perfMetrics
@@ -103,7 +119,7 @@ func NewConflictSetManager(p *ConflictSetParameters) *ConflictSetManager {
 		conflictSetDepManager: newConflictSetDependencyManager(&conflictSetDepConfig{
 			incomingTxsNode:      outgoingTxsNodeWithLocalDep,
 			outgoingConflictSets: p.OutgoingDepFreeConflictSets,
-			validatedTxsNode:     p.IncomingValidatedTxsNode,
+			validatedTxsNode:     p.IncomingCompletedTxs,
 			waitingTxsLimit:      p.WaitingTxsLimit,
 			metrics:              metrics,
 		}),
@@ -222,12 +238,14 @@ func (dm *conflictSetDependencyManager) addTx(tx *TransactionNode) {
 	tx.seq = dm.seq
 
 	dependsOnWaitingTxs, dependsOnInFlightConflictSets := dm.splitGlobalDependencies(tx)
+
 	// The local dependency constructor already counted tx if it has local dependencies.
 	countedLocally := len(tx.dependsOnTxs) > 0
 	isDependent := countedLocally || len(dependsOnWaitingTxs) > 0 || len(dependsOnInFlightConflictSets) > 0
 	if isDependent && !countedLocally {
 		promutil.AddToGauge(dm.metrics.dependentTxCount, 1)
 	}
+
 	// Waiting prerequisites join the same conflict set, so transaction edges stay internal.
 	// In-flight conflict sets cannot be merged; their dependencies are recorded below.
 	tx.dependsOnTxs = append(tx.dependsOnTxs, dependsOnWaitingTxs...)
@@ -239,21 +257,25 @@ func (dm *conflictSetDependencyManager) addTx(tx *TransactionNode) {
 			target = dep.conflictSet
 		}
 	}
+
 	if target == nil {
 		target = newConflictSet(tx)
 	} else {
 		target.txs = append(target.txs, tx)
 		tx.conflictSet = target
 	}
+
 	// Merge the remaining prerequisite conflict sets into target so all waiting dependencies stay internal.
 	for _, dep := range tx.dependsOnTxs {
 		if dep.conflictSet != target {
 			target.absorb(dep.conflictSet)
 		}
 	}
+
 	for _, prerequisite := range dependsOnInFlightConflictSets {
 		target.addDependency(prerequisite)
 	}
+
 	if isDependent {
 		target.dependentTxCount++
 	}
@@ -272,13 +294,14 @@ func (dm *conflictSetDependencyManager) splitGlobalDependencies(
 			dependsOnWaitingTxs = append(dependsOnWaitingTxs, dep)
 		}
 	}
+
 	return dependsOnWaitingTxs, dependsOnInFlightConflictSets
 }
 
-// emit freezes the set and queues a consumer-owned slice in arrival order.
+// emit freezes the set and queues consumer-owned execution levels.
 // It must be called with dm.mu held.
 func (dm *conflictSetDependencyManager) emit(f *conflictSet) {
-	sorted := f.arrivalOrder()
+	levels := f.executionLevels()
 	f.pending = len(f.txs)
 	dm.active[f] = time.Now()
 
@@ -286,9 +309,9 @@ func (dm *conflictSetDependencyManager) emit(f *conflictSet) {
 	// owns the sequencing of its internal dependencies.
 	promutil.SubFromGauge(dm.metrics.dependentTxCount, f.dependentTxCount)
 
-	// arrivalOrder clones membership so the consumer can modify the output slice.
+	// Output slices are separate from membership so consumer changes cannot affect completion.
 	promutil.AddToGauge(dm.metrics.gdgDepFreeTxCount, len(f.txs))
-	dm.ready = append(dm.ready, sorted)
+	dm.ready = append(dm.ready, levels)
 	dm.wakeup.signal()
 }
 
@@ -322,11 +345,12 @@ func (dm *conflictSetDependencyManager) markValidated(txsNode TxNodeBatch) (rele
 	var unblocked []*conflictSet
 	for _, tx := range txsNode {
 		f := tx.conflictSet
-		if f == nil || f.pending == 0 || tx.validated {
+		if f == nil || f.pending == 0 || tx.completed {
 			continue
 		}
+
 		accepted++
-		tx.validated = true
+		tx.completed = true
 		f.pending--
 		if f.pending > 0 {
 			continue
@@ -335,6 +359,7 @@ func (dm *conflictSetDependencyManager) markValidated(txsNode TxNodeBatch) (rele
 		delete(dm.active, f)
 		dm.detector.removeWaitingTx(f.txs)
 		released += len(f.txs)
+
 		// Completion unblocks waiting sets only after their last prerequisite finishes.
 		for w := range f.dependentConflictSets {
 			delete(w.dependsOnConflictSets, f)
@@ -342,6 +367,7 @@ func (dm *conflictSetDependencyManager) markValidated(txsNode TxNodeBatch) (rele
 				unblocked = append(unblocked, w)
 			}
 		}
+
 		// Detach the completed conflict set so that it does not keep newer conflict sets reachable.
 		// Later duplicate feedback for its members is ignored as their conflict set is nil.
 		f.dependentConflictSets = nil
@@ -349,10 +375,12 @@ func (dm *conflictSetDependencyManager) markValidated(txsNode TxNodeBatch) (rele
 			member.conflictSet = nil
 		}
 	}
+
 	// Keep waiting feedback invalid for the entire batch, even if an earlier report unblocks its set.
 	for _, w := range unblocked {
 		dm.emit(w)
 	}
+
 	return released, accepted
 }
 
@@ -370,14 +398,19 @@ func (dm *conflictSetDependencyManager) outputReadyConflictSets(ctx context.Cont
 		if len(conflictSets) == 0 {
 			continue
 		}
-		// Ownership transfers on write; do not inspect either slice afterward.
+
+		// Ownership transfers on write; do not inspect any output slice afterward.
 		txCount := 0
-		for _, f := range conflictSets {
-			txCount += len(f)
+		for _, levels := range conflictSets {
+			for _, level := range levels {
+				txCount += len(level)
+			}
 		}
+
 		if !outgoingConflictSets.Write(conflictSets) {
 			return
 		}
+
 		promutil.SubFromGauge(dm.metrics.gdgDepFreeTxCount, txCount)
 	}
 }
@@ -397,8 +430,10 @@ func (dm *conflictSetDependencyManager) oldestActiveConflictSetAgeSeconds() floa
 			oldest = emitted
 		}
 	}
+
 	if oldest.IsZero() {
 		return 0
 	}
+
 	return time.Since(oldest).Seconds()
 }

@@ -132,7 +132,8 @@ func UnitTestRunner(
 	cmd.SetOut(&cmdStdOut)
 	cmd.SetErr(&cmdStdErr)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	const commandTimeout = 2 * time.Minute
+	ctx, cancel := context.WithTimeout(t.Context(), commandTimeout)
 	t.Cleanup(cancel)
 
 	g, ctx := errgroup.WithContext(ctx)
@@ -145,19 +146,9 @@ func UnitTestRunner(
 	})
 
 	assert.Eventually(t, func() bool {
-		if len(missingExpectedOutputs(cmdTest, cmdStdOut.String(), cmdStdErr.String(), loggerPath)) == 0 {
-			return true
-		}
-		// If the context is done (command exited or timed out) but expected
-		// outputs are still missing, fail fast — they will never appear.
-		select {
-		case <-ctx.Done():
-			t.Fatalf("Command exited before expected output appeared.\nSTD ERR: %s\nSTD OUT: %s",
-				cmdStdErr.String(), cmdStdOut.String())
-		default:
-		}
-		return false
-	}, 2*time.Minute, 500*time.Millisecond)
+		return ctx.Err() != nil ||
+			len(missingExpectedOutputs(cmdTest, cmdStdOut.String(), cmdStdErr.String(), loggerPath)) == 0
+	}, commandTimeout, 500*time.Millisecond)
 
 	t.Log("Stopping command, and waiting for finish")
 	cancel()
@@ -167,6 +158,9 @@ func UnitTestRunner(
 	} else if assert.Error(t, execErr) {
 		assert.Equal(t, cmdTest.Err.Error(), execErr.Error())
 	}
+	// The command may have printed and exited after the last poll read its output.
+	missing := missingExpectedOutputs(cmdTest, cmdStdOut.String(), cmdStdErr.String(), loggerPath)
+	assert.Empty(t, missing, "Command did not produce expected output")
 	if !t.Failed() {
 		return
 	}
@@ -178,7 +172,7 @@ func UnitTestRunner(
 	if err == nil {
 		t.Log("LOG:\n", string(logOut))
 	}
-	for _, m := range missingExpectedOutputs(cmdTest, cmdStdOut.String(), cmdStdErr.String(), loggerPath) {
+	for _, m := range missing {
 		t.Logf("Missing: %s", m)
 	}
 }

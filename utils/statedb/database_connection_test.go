@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yugabyte/pgx/v5/pgxpool"
 
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/connection"
 )
 

@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 # Core Concurrency Pattern
 
    1. [errgroup - Synchronization, Error Propagation, and Context Cancellation for Goroutines](#errgroup-synchronization,-error-propagation,-and-context-cancellation-for-goroutines) - [Code](https://cs.opensource.google/go/x/sync)
-   2. [channel - Handling Communication within and across errgroup Tasks](#handling-channel-communication-within-errgroup-tasks) - [Code](/utils/channel/channel.go)
+   2. [channel - Handling Communication within and across errgroup Tasks](#handling-channel-communication-within-errgroup-tasks) - [Code](https://github.com/Chaguar/common/utils/channel)
 
 ## 1. errgroup - Synchronization, Error Propagation, and Context Cancellation for Goroutines
 

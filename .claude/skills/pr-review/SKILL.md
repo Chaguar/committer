@@ -137,12 +137,12 @@ gh api -X POST /repos/Chaguar/committer/pulls/<PR_NUMBER>/reviews --input /tmp/r
 
 ## Review Scope and Prioritization
 
-| Priority | File Types | Review Depth |
-|----------|-----------|--------------|
-| **Critical** | `service/*/` core logic, `utils/channel/`, stored procedures | Line-by-line, verify concurrency safety |
+| Priority | File Types                                                              | Review Depth |
+|----------|-------------------------------------------------------------------------|--------------|
+| **Critical** | `service/*/` core logic,`github.com/Chaguar/common/utils/channel/`, stored procedures             | Line-by-line, verify concurrency safety |
 | **High** | gRPC handlers, error handling boundaries, DB queries, proto definitions | Verify patterns match standards, check backward compat |
-| **Medium** | Configuration, CLI commands, test utilities | Check correctness and coverage |
-| **Lower** | Documentation, generated code | Scan for accuracy |
+| **Medium** | Configuration, CLI commands, test utilities                             | Check correctness and coverage |
+| **Lower** | Documentation, generated code                                           | Scan for accuracy |
 
 For non-code PRs (docs, CI, Makefile only), skip concurrency/security/config checklists. Focus on accuracy and consistency.
 
@@ -277,7 +277,7 @@ Check `utils/` before accepting new code. Key existing utilities:
 
 | Utility | Package |
 |---------|---------|
-| `channel.Reader/Writer/ReaderWriter/Ready` | `utils/channel/` |
+| `channel.Reader/Writer/ReaderWriter/Ready` | `github.com/Chaguar/common/utils/channel` |
 | `errors.Wrap/Wrapf/New/Newf` | `cockroachdb/errors` |
 | `grpcerror.Wrap*()` | `utils/grpcerror/` |
 | `connection.RunGrpcServer/StartService/RetryProfile` | `utils/connection/` |
@@ -288,7 +288,7 @@ Check `utils/` before accepting new code. Key existing utilities:
 | Monitoring/metrics helpers | `utils/monitoring/` |
 | `flogging.MustGetLogger()` | `fabric-lib-go` |
 
-- ❌ Flag re-implemented retry logic (use `connection.RetryProfile`), manual channel wrapping (use `utils/channel/`), raw gRPC errors (use `utils/grpcerror/`), custom TLS setup (use `utils/connection/`)
+- ❌ Flag re-implemented retry logic (use `connection.RetryProfile`), manual channel wrapping (use `github.com/Chaguar/common/utils/channel`), raw gRPC errors (use `utils/grpcerror/`), custom TLS setup (use `utils/connection/`)
 
 ### Linear Code Flow
 
@@ -307,7 +307,7 @@ Verify against `@docs/core-concurrency-pattern.md`:
 - ✅ `g.Wait()` wrapped with `errors.Wrap()`
 - ❌ Bare `go` for group-managed tasks; discarded `gCtx`; passing parent `ctx` to child goroutines
 
-### Context-Aware Channel Wrappers (`utils/channel/`)
+### Context-Aware Channel Wrappers (`github.com/Chaguar/common/utils/channel`)
 
 - ✅ Inter-goroutine communication within errgroup uses `channel.Reader/Writer/ReaderWriter`
 - ✅ Channel operations return `bool`; callers check for cancellation

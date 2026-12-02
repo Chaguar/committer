@@ -12,10 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Chaguar/common/utils/channel"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/Chaguar/committer/utils"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/monitoring/promutil"
 )
 

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,7 +31,6 @@ import (
 	"github.com/Chaguar/committer/service/coordinator/dependencygraph"
 	"github.com/Chaguar/committer/service/verifier/policy"
 	"github.com/Chaguar/committer/utils"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/connection"
 	"github.com/Chaguar/committer/utils/serve"
 	"github.com/Chaguar/committer/utils/test"

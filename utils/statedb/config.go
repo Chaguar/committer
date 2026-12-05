@@ -7,6 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 package statedb
 
 import (
+	"encoding/json"
+
 	"github.com/Chaguar/common/utils/retry"
 
 	"github.com/Chaguar/committer/utils/connection"
@@ -34,6 +36,21 @@ type (
 		CACertPath string `mapstructure:"ca-cert-path"`
 	}
 )
+
+// redactedPassword replaces a non-empty password wherever the config is serialized.
+const redactedPassword = "[REDACTED]"
+
+// MarshalJSON serializes the config with the password redacted, so that dumping the
+// config (e.g., the debug log of the decoded config) does not leak the credentials.
+// It has a value receiver so it applies to both Config and *Config.
+func (d Config) MarshalJSON() ([]byte, error) {
+	type plainConfig Config // Drops the methods to avoid recursing into MarshalJSON.
+	p := plainConfig(d)
+	if p.Password != "" {
+		p.Password = redactedPassword
+	}
+	return json.Marshal(p)
+}
 
 // DataSourceName returns the data source name of the database.
 func (d *Config) DataSourceName() (string, error) {

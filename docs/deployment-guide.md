@@ -179,8 +179,9 @@ Start the database cluster first and wait for it to be healthy before starting a
    On YugabyteDB, cloning uses PITR and **fails without a
    pre-existing snapshot schedule** on the state database (error: `Could not find
    snapshot schedule for namespace <db>`) — this applies even to as-of-now clones.
-   The schedule must contain at least one completed PITR snapshot before cloning
-   can succeed. PostgreSQL deployments do not need this step.
+   In YugabyteDB 2025.2.9, an existing schedule with no snapshots fails with
+   `No snapshots have been created for schedule <schedule-id>`. PostgreSQL
+   deployments do not need this step.
 
    The schedule can only be created with the `yb-admin` CLI (no YSQL statement exists),
    so it is an operator provisioning step performed once against the state database:

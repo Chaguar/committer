@@ -423,7 +423,8 @@ duplicate-reuse behavior.
 > database cloning is built on Point-in-Time Recovery: `CREATE DATABASE ... TEMPLATE`
 > fails with `Could not find snapshot schedule for namespace <db>` unless a snapshot
 > schedule already exists on the source database — this holds even for as-of-now
-> clones (no `AS OF`). **Without a snapshot schedule, snapshots cannot be created.**
+> clones (no `AS OF`). The schedule must also contain at least one completed
+> PITR snapshot before it can be used for cloning.
 >
 > The schedule can only be created with the `yb-admin` CLI (there is no YSQL/SQL
 > statement for it), so it is an out-of-band operator provisioning step, not something

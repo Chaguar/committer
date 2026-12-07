@@ -64,7 +64,7 @@ func newConflictSetTestEnv(t *testing.T, waitingTxsLimit int) *conflictSetTestEn
 	env.dm = newConflictSetDependencyManager(&conflictSetDepConfig{
 		incomingTxsNode:      env.incomingTxs,
 		outgoingConflictSets: env.outgoing,
-		validatedTxsNode:     env.validatedTxs,
+		completedTxsNode:     env.validatedTxs,
 		waitingTxsLimit:      waitingTxsLimit,
 		metrics:              env.metrics,
 	})
@@ -365,7 +365,7 @@ func TestConflictSetMergePreservesLevelOrder(t *testing.T) {
 
 			// Step 3: Release the merged set with stable root order within its first level.
 			t.Log("Step 3: Release the merged set with stable order within levels")
-			dm.markValidated(TxNodeBatch{a})
+			dm.markCompleted(TxNodeBatch{a})
 			require.Len(t, dm.ready, 1)
 			requireConflictSet(t, dm.ready[0], x, y, z)
 			require.Equal(t, ExecutionLevels{{x, y}, {z}}, dm.ready[0])
@@ -544,7 +544,7 @@ func TestConflictSetOutputBacklogMetrics(t *testing.T) {
 	dm := newConflictSetDependencyManager(&conflictSetDepConfig{
 		incomingTxsNode:      incoming,
 		outgoingConflictSets: outgoing,
-		validatedTxsNode:     validated,
+		completedTxsNode:     validated,
 		waitingTxsLimit:      10,
 		metrics:              metrics,
 	})
@@ -689,20 +689,20 @@ func TestConflictSetActiveMetrics(t *testing.T) {
 	t.Log("Step 2: Report one member and queue a dependent set")
 	x := createTxNode(t, nil, [][]byte{keys[0]}, nil)
 	dm.addBatch(createTxsNodeBatch(t, TxNodeBatch{x}))
-	dm.markValidated(TxNodeBatch{a, a, x})
+	dm.markCompleted(TxNodeBatch{a, a, x})
 	require.InDelta(t, 2, conflictSetMetricValue(t, metrics, activeConflictSetsMetric), 0)
 	require.Greater(t, conflictSetMetricValue(t, metrics, oldestConflictSetAgeMetric), age)
 
 	// Step 3: Completing one set emits its dependent, while the other set remains active.
 	t.Log("Step 3: Complete prerequisite and release dependent")
-	dm.markValidated(TxNodeBatch{b})
+	dm.markCompleted(TxNodeBatch{b})
 	require.InDelta(t, 2, conflictSetMetricValue(t, metrics, activeConflictSetsMetric), 0)
-	dm.markValidated(TxNodeBatch{c})
+	dm.markCompleted(TxNodeBatch{c})
 	require.InDelta(t, 1, conflictSetMetricValue(t, metrics, activeConflictSetsMetric), 0)
 
 	// Step 4: Completion and duplicate feedback leave no retained sets or stale age.
 	t.Log("Step 4: Finish every set")
-	dm.markValidated(TxNodeBatch{x, a, b, c, x})
+	dm.markCompleted(TxNodeBatch{x, a, b, c, x})
 	require.Zero(t, conflictSetMetricValue(t, metrics, activeConflictSetsMetric))
 	require.Zero(t, conflictSetMetricValue(t, metrics, oldestConflictSetAgeMetric))
 }
@@ -722,9 +722,9 @@ func TestConflictSetOldestAgeTracksRemainingSets(t *testing.T) {
 	dm.active[b.conflictSet] = now.Add(-time.Hour)
 	require.InDelta(t, 7200, conflictSetMetricValue(t, metrics, oldestConflictSetAgeMetric), 30)
 
-	dm.markValidated(TxNodeBatch{a})
+	dm.markCompleted(TxNodeBatch{a})
 	require.InDelta(t, 3600, conflictSetMetricValue(t, metrics, oldestConflictSetAgeMetric), 30)
-	dm.markValidated(TxNodeBatch{b})
+	dm.markCompleted(TxNodeBatch{b})
 	require.Zero(t, conflictSetMetricValue(t, metrics, oldestConflictSetAgeMetric))
 }
 

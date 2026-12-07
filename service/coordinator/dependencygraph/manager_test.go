@@ -109,6 +109,11 @@ func BenchmarkDependencyGraph(b *testing.B) {
 				{kind: managerKindConflictSet, workers: 2},
 				{kind: managerKindConflictSet, workers: 4},
 			} {
+				// The simulator applies one latency per set, not per execution level.
+				if tc.kind == managerKindConflictSet && p.Transaction.KeyBackrefRate > 0 {
+					continue
+				}
+
 				name := fmt.Sprintf("%s-%d", tc.kind, tc.workers)
 				b.Run(name, func(b *testing.B) {
 					// The main queues.

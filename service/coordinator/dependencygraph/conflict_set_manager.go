@@ -41,6 +41,9 @@ type (
 		// IncomingTxs is the channel for the manager to receive incoming transactions.
 		// Batch IDs must start at 1 and increase by 1 without gaps or repeats.
 		// For example, batch 3 waits for batch 2; starting at 0 blocks processing.
+		// List each (namespace, key) at most once across ReadsOnly, BlindWrites, and ReadWrites.
+		// Put keys that are both read and written in ReadWrites. Do not repeat implicit policy reads.
+		// A transaction must not write data in a namespace and update that same namespace's policy.
 		IncomingTxs <-chan *TransactionBatch
 		// OutgoingDepFreeConflictSets sends sets ready for the consumer to process.
 		// Each set contains ordered levels. Transactions in one level may run in parallel.
@@ -62,8 +65,10 @@ type (
 		// or sets still waiting for dependencies are ignored.
 		IncomingCompletedTxs <-chan TxNodeBatch
 		// NumOfLocalDepConstructors defines the number of local dependency constructors.
+		// It must be positive. With zero, no workers read IncomingTxs and no error is reported.
 		NumOfLocalDepConstructors int
 		// WaitingTxsLimit limits admitted transactions whose sets have not completed.
+		// It must be positive. Zero blocks admission without an error.
 		// A whole batch is admitted when at least one slot is free, so the count can
 		// exceed this limit by at most the batch size minus one. Queued input is extra.
 		WaitingTxsLimit int
@@ -76,7 +81,7 @@ type (
 	conflictSetDependencyManager struct {
 		incomingTxsNode      <-chan *transactionNodeBatch
 		outgoingConflictSets chan<- []ExecutionLevels
-		validatedTxsNode     <-chan TxNodeBatch
+		completedTxsNode     <-chan TxNodeBatch
 
 		// mu protects detector, ready, seq, active, and every set and its members' conflictSet fields.
 		mu sync.Mutex
@@ -99,7 +104,7 @@ type (
 	conflictSetDepConfig struct {
 		incomingTxsNode      <-chan *transactionNodeBatch
 		outgoingConflictSets chan<- []ExecutionLevels
-		validatedTxsNode     <-chan TxNodeBatch
+		completedTxsNode     <-chan TxNodeBatch
 		waitingTxsLimit      int
 		metrics              *perfMetrics
 	}
@@ -119,7 +124,7 @@ func NewConflictSetManager(p *ConflictSetParameters) *ConflictSetManager {
 		conflictSetDepManager: newConflictSetDependencyManager(&conflictSetDepConfig{
 			incomingTxsNode:      outgoingTxsNodeWithLocalDep,
 			outgoingConflictSets: p.OutgoingDepFreeConflictSets,
-			validatedTxsNode:     p.IncomingCompletedTxs,
+			completedTxsNode:     p.IncomingCompletedTxs,
 			waitingTxsLimit:      p.WaitingTxsLimit,
 			metrics:              metrics,
 		}),
@@ -149,7 +154,7 @@ func newConflictSetDependencyManager(c *conflictSetDepConfig) *conflictSetDepend
 	dm := &conflictSetDependencyManager{
 		incomingTxsNode:      c.incomingTxsNode,
 		outgoingConflictSets: c.outgoingConflictSets,
-		validatedTxsNode:     c.validatedTxsNode,
+		completedTxsNode:     c.completedTxsNode,
 		detector:             newDependencyDetector(),
 		wakeup:               newOutputSignal(),
 		active:               make(map[*conflictSet]time.Time),
@@ -169,7 +174,7 @@ func (dm *conflictSetDependencyManager) run(ctx context.Context) {
 	})
 
 	g.Go(func() error {
-		dm.processValidatedTransactions(gCtx)
+		dm.processCompletedTransactions(gCtx)
 		return nil
 	})
 
@@ -315,10 +320,10 @@ func (dm *conflictSetDependencyManager) emit(f *conflictSet) {
 	dm.wakeup.signal()
 }
 
-func (dm *conflictSetDependencyManager) processValidatedTransactions(ctx context.Context) {
-	validatedTxsNode := channel.NewReader(ctx, dm.validatedTxsNode)
+func (dm *conflictSetDependencyManager) processCompletedTransactions(ctx context.Context) {
+	completedTxsNode := channel.NewReader(ctx, dm.completedTxsNode)
 	for {
-		txsNode, ok := validatedTxsNode.Read()
+		txsNode, ok := completedTxsNode.Read()
 		if !ok {
 			return
 		}
@@ -326,7 +331,7 @@ func (dm *conflictSetDependencyManager) processValidatedTransactions(ctx context
 		start := time.Now()
 		dm.mu.Lock()
 		promutil.Observe(dm.metrics.gdgValidatedTxProcessorWaitForLockSeconds, time.Since(start))
-		released, accepted := dm.markValidated(txsNode)
+		released, accepted := dm.markCompleted(txsNode)
 		dm.mu.Unlock()
 
 		dm.waitingTxsSlots.Release(int64(released))
@@ -335,13 +340,13 @@ func (dm *conflictSetDependencyManager) processValidatedTransactions(ctx context
 	}
 }
 
-// markValidated records the validation of each transaction. Once every member of a
-// conflict set is validated, the conflict set is removed from the graph and every waiting conflict set
+// markCompleted records completion reports. Once every member of a
+// conflict set is reported completed, the set is removed from the graph and every waiting conflict set
 // that no longer waits for any in-flight conflict set is emitted. Transactions not in an
 // in-flight conflict set (e.g., rejected transactions) and duplicates are ignored.
 // It returns the number of transactions in completed conflict sets and the number of accepted reports.
 // It must be called with dm.mu held.
-func (dm *conflictSetDependencyManager) markValidated(txsNode TxNodeBatch) (released, accepted int) {
+func (dm *conflictSetDependencyManager) markCompleted(txsNode TxNodeBatch) (released, accepted int) {
 	var unblocked []*conflictSet
 	for _, tx := range txsNode {
 		f := tx.conflictSet

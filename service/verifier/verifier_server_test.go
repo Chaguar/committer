@@ -190,14 +190,14 @@ func checkSignatureRule(t *testing.T, keyAlgorithm string) {
 		},
 	}
 
-	type signatureCase struct {
+	var cachedReq *servicepb.TxWithRef
+	for _, tc := range []struct {
 		name       string
 		certType   int
 		identities []msp.SigningIdentity
 		tamper     bool
 		status     committerpb.Status
-	}
-	cases := []signatureCase{
+	}{
 		{
 			name: "cached certificate IDs", certType: testsig.CreatorID,
 			identities: authorized, status: committerpb.Status_COMMITTED,
@@ -210,16 +210,11 @@ func checkSignatureRule(t *testing.T, keyAlgorithm string) {
 			name: "tampered signed data", certType: testsig.CreatorCertificate, identities: authorized,
 			tamper: true, status: committerpb.Status_ABORTED_SIGNATURE_INVALID,
 		},
-	}
-	if len(identities) > len(authorized) {
-		cases = append(cases, signatureCase{
-			name: "trusted signer not in policy", certType: testsig.CreatorCertificate,
+		{
+			name: "client not named in policy from an authorized MSP", certType: testsig.CreatorCertificate,
 			identities: identities[1:], status: committerpb.Status_ABORTED_SIGNATURE_INVALID,
-		})
-	}
-
-	var cachedReq *servicepb.TxWithRef
-	for _, tc := range cases {
+		},
+	} {
 		t.Log(tc.name)
 		signer, signerErr := testsig.NewNsEndorserFromMsp(tc.certType, tc.identities...)
 		require.NoError(t, signerErr)
@@ -270,9 +265,10 @@ func signatureRuleCrypto(t *testing.T, keyAlgorithm string) (*applicationpb.Conf
 	const org = "peer-org-0"
 	const user = "other"
 	const domain = org + ".com"
-	config := &testcrypto.ConfigBlock{PeerOrganizationCount: 2, PublicKeyAlgorithm: keyAlgorithm}
-	if keyAlgorithm == cryptogen.MLDSA65 {
-		config.OrgUsers = map[string][]string{org: {user}}
+	config := &testcrypto.ConfigBlock{
+		PeerOrganizationCount: 2,
+		PublicKeyAlgorithm:    keyAlgorithm,
+		OrgUsers:              map[string][]string{org: {user}},
 	}
 
 	cryptoPath := t.TempDir()
@@ -282,16 +278,17 @@ func signatureRuleCrypto(t *testing.T, keyAlgorithm string) (*applicationpb.Conf
 	identities, err := testcrypto.GetPeersIdentities(cryptoPath)
 	require.NoError(t, err)
 	require.Len(t, identities, int(config.PeerOrganizationCount))
-	if keyAlgorithm == cryptogen.MLDSA65 {
-		// This client shares an MSP with an authorized signer but is not named in the policy.
-		named, loadErr := testcrypto.GetSigningIdentities(&msp.DirLoadParameters{
-			MspName: org,
-			MspDir: filepath.Join(cryptoPath, cryptogen.PeerOrganizationsDir,
-				domain, cryptogen.UsersDir, user+"@"+domain, cryptogen.MSPDir),
-		})
-		require.NoError(t, loadErr)
-		identities = append(identities, named...)
 
+	// This client shares an MSP with an authorized signer but is not named in the policy.
+	named, err := testcrypto.GetSigningIdentities(&msp.DirLoadParameters{
+		MspName: org,
+		MspDir: filepath.Join(cryptoPath, cryptogen.PeerOrganizationsDir,
+			domain, cryptogen.UsersDir, user+"@"+domain, cryptogen.MSPDir),
+	})
+	require.NoError(t, err)
+	identities = append(identities, named...)
+
+	if keyAlgorithm == cryptogen.MLDSA65 {
 		for _, identity := range identities {
 			requireMLDSA65Identity(t, identity)
 		}

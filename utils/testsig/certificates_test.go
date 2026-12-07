@@ -8,6 +8,7 @@ package testsig
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -17,10 +18,13 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/Chaguar/committer/utils/signature"
 )
 
 func TestVerificationAndSigningKeys(t *testing.T) {
@@ -177,6 +181,33 @@ func TestParseSigningKey(t *testing.T) {
 	})
 }
 
+func TestGetSerializedMLDSAKeyFromCert(t *testing.T) {
+	t.Parallel()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1)}
+	cert, err := x509.CreateCertificate(rand.Reader, template, template, key.PublicKey(), key)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert})
+	path := writeCertToTempFile(t, certPEM, "mldsa-cert.pem")
+
+	got, err := GetSerializedKeyFromCert(path, signature.Mldsa)
+	require.NoError(t, err)
+	want, err := x509.MarshalPKIXPublicKey(key.PublicKey())
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	got, err = GetSerializedKeyFromCert(path, strings.ToLower(signature.Mldsa))
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	_, err = GetSerializedKeyFromCert(path, signature.Ecdsa)
+	require.ErrorContains(t, err, "does not match scheme ECDSA")
+
+	_, err = GetSerializedKeyFromCert(path, signature.NoScheme)
+	require.ErrorContains(t, err, "does not match scheme NONE")
+}
+
 func TestGetSerializedKeyFromCert(t *testing.T) {
 	t.Parallel()
 
@@ -185,15 +216,19 @@ func TestGetSerializedKeyFromCert(t *testing.T) {
 		certPEM, _ := createTestCertificate(t)
 		certPath := writeCertToTempFile(t, certPEM, "cert.pem")
 
-		pubKey, err := GetSerializedKeyFromCert(certPath)
+		pubKey, err := GetSerializedKeyFromCert(certPath, signature.Ecdsa)
 		require.NoError(t, err)
 		require.NotNil(t, pubKey)
 		require.NotEmpty(t, pubKey)
+
+		noSchemeKey, err := GetSerializedKeyFromCert(certPath, signature.NoScheme)
+		require.NoError(t, err)
+		require.Equal(t, pubKey, noSchemeKey)
 	})
 
 	t.Run("non-existent file returns error", func(t *testing.T) {
 		t.Parallel()
-		_, err := GetSerializedKeyFromCert("/non/existent/path.pem")
+		_, err := GetSerializedKeyFromCert("/non/existent/path.pem", signature.Ecdsa)
 		require.ErrorContains(t, err, "cannot read certificate")
 	})
 
@@ -202,7 +237,7 @@ func TestGetSerializedKeyFromCert(t *testing.T) {
 		certPEM := createRSACertificate(t)
 		certPath := writeCertToTempFile(t, certPEM, "rsa-cert.pem")
 
-		_, err := GetSerializedKeyFromCert(certPath)
+		_, err := GetSerializedKeyFromCert(certPath, signature.Ecdsa)
 		require.ErrorContains(t, err, "pubkey not ECDSA")
 	})
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/utils/signature"
 	"github.com/Chaguar/committer/utils/test"
+	"github.com/Chaguar/committer/utils/testsig"
 )
 
 // testChannelID is a shared channel ID used by sidecar mapping/relay tests.
@@ -531,6 +532,32 @@ func TestSystemNamespaceFormValidation(t *testing.T) {
 				)
 				require.Empty(t, mappedBlock.block.Txs)
 			}
+		})
+	}
+}
+
+func TestCheckMetaNamespaceMLDSAThreshold(t *testing.T) {
+	t.Parallel()
+	_, der := testsig.NewKeyPair(signature.Mldsa)
+
+	for _, tc := range []struct {
+		name           string
+		key            []byte
+		expectedStatus committerpb.Status
+	}{
+		{"valid SPKI", der, statusNotYetValidated},
+		{"truncated SPKI", der[:len(der)-1], committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pol := &applicationpb.NamespacePolicy{Rule: &applicationpb.NamespacePolicy_ThresholdRule{
+				ThresholdRule: &applicationpb.ThresholdRule{Scheme: signature.Mldsa, PublicKey: tc.key},
+			}}
+			ns := &applicationpb.TxNamespace{
+				NsId:       committerpb.MetaNamespaceID,
+				ReadWrites: []*applicationpb.ReadWrite{{Key: []byte("2"), Value: protoutil.MarshalOrPanic(pol)}},
+			}
+			require.Equal(t, tc.expectedStatus, checkMetaNamespace(ns))
 		})
 	}
 }

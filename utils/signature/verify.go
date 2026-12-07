@@ -103,6 +103,8 @@ func NewNsVerifierFromKey(scheme Scheme, key []byte) (*NsVerifier, error) {
 		v = &keyVerifier{digestVerifier: dv}
 	case Eddsa:
 		v = &keyVerifier{digestVerifier: &edDSAVerifier{PublicKey: key}}
+	case Mldsa:
+		v, err = newMLDSAVerifier(key)
 	default:
 		return nil, errors.Newf("scheme '%v' not supported", scheme)
 	}

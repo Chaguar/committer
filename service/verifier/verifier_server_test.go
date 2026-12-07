@@ -309,6 +309,50 @@ func requireMLDSA65Identity(t *testing.T, identity msp.SigningIdentity) {
 	require.Equal(t, mldsa.MLDSA65(), pub.Parameters(), identity.GetMSPIdentifier())
 }
 
+func TestMLDSAThresholdMixedStream(t *testing.T) {
+	t.Parallel()
+	config, serverConfig := defaultConfigQuickCutoff()
+	c := newTestState(t, config, serverConfig)
+	stream, err := c.Client.StartStream(t.Context())
+	require.NoError(t, err)
+
+	cp := defaultCryptoParameters(t)
+	signingKey, verificationKey := testsig.NewKeyPair(signature.Mldsa)
+	signer, err := testsig.NewNsEndorserFromKey(signature.Mldsa, signingKey)
+	require.NoError(t, err)
+	nsPolicy := &applicationpb.NamespacePolicy{Rule: &applicationpb.NamespacePolicy_ThresholdRule{
+		ThresholdRule: &applicationpb.ThresholdRule{Scheme: signature.Mldsa, PublicKey: verificationKey},
+	}}
+	policies := cp.update.NamespacePolicies
+	policies.Policies = append(policies.Policies, policy.MakePolicy(t, "2", nsPolicy))
+
+	// Step 1: A valid ECDSA endorsement cannot rescue an invalid ML-DSA endorsement.
+	t.Log("Step 1: Reject a mixed transaction with an invalid ML-DSA endorsement")
+	badTx := makeTX("1", "2")
+	legacy, err := cp.dataTxEndorser.EndorseTxNs("bad", badTx, 0)
+	require.NoError(t, err)
+	invalid := testsig.CreateEndorsementsForThresholdRule([]byte{1})[0]
+	badTx.Endorsements = []*applicationpb.Endorsements{legacy, invalid}
+	requireTestCase(t, stream, &testCase{
+		update:         cp.update,
+		req:            &servicepb.TxWithRef{Ref: committerpb.NewTxRef("bad", 1, 0), Content: badTx},
+		expectedStatus: committerpb.Status_ABORTED_SIGNATURE_INVALID,
+	})
+
+	// Step 2: Both policies still verify on the same stream.
+	t.Log("Step 2: Accept a later mixed transaction with both valid endorsements")
+	goodTx := makeTX("1", "2")
+	legacy, err = cp.dataTxEndorser.EndorseTxNs("good", goodTx, 0)
+	require.NoError(t, err)
+	pq, err := signer.EndorseTxNs("good", goodTx, 1)
+	require.NoError(t, err)
+	goodTx.Endorsements = []*applicationpb.Endorsements{legacy, pq}
+	requireTestCase(t, stream, &testCase{
+		req:            &servicepb.TxWithRef{Ref: committerpb.NewTxRef("good", 1, 1), Content: goodTx},
+		expectedStatus: committerpb.Status_COMMITTED,
+	})
+}
+
 func TestBadSignature(t *testing.T) {
 	t.Parallel()
 	config, serverConfig := defaultConfigQuickCutoff()

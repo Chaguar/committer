@@ -167,6 +167,7 @@ func (n *TransactionNode) isDependencyFree() bool {
 
 func readAndWriteKeys(txNamespaces []*applicationpb.TxNamespace) readWriteKeys {
 	var readOnlyKeys, writeOnlyKeys, readAndWriteKeys []string //nolint:prealloc
+	explicitMetaReads := collectExplicitMetaReads(txNamespaces)
 
 	for _, ns := range txNamespaces {
 		// To establish a clear dependency between namespace lifecycle transactions (involving creating,
@@ -186,7 +187,13 @@ func readAndWriteKeys(txNamespaces []*applicationpb.TxNamespace) readWriteKeys {
 		// for all previously submitted transactions to be processed before submitting a config block, and
 		// waits for that block to comnitted before sending new transactions. Therefore, we do not need to
 		// track dependencies between meta-namespace and configuration transactions.
-		if !committerpb.IsSystemNamespace(ns.NsId) {
+		//
+		// For example, a TX can write balance in ns1, read ns1's policy in _meta, and update
+		// ns2's policy in _meta. The explicit policy read and the automatic read for ns1 both
+		// target (_meta, ns1). The ns2 policy update is a separate read-write of (_meta, ns2).
+		// Keep only the explicit read so the detector does not remove this TX twice for the same key.
+		_, alreadyReadsPolicy := explicitMetaReads[ns.NsId]
+		if !alreadyReadsPolicy && !committerpb.IsSystemNamespace(ns.NsId) {
 			readOnlyKeys = append(readOnlyKeys, constructCompositeKey(committerpb.MetaNamespaceID, []byte(ns.NsId)))
 		}
 
@@ -208,6 +215,26 @@ func readAndWriteKeys(txNamespaces []*applicationpb.TxNamespace) readWriteKeys {
 		writesOnly:     writeOnlyKeys,
 		readsAndWrites: readAndWriteKeys,
 	}
+}
+
+func collectExplicitMetaReads(txNamespaces []*applicationpb.TxNamespace) map[string]struct{} {
+	// An overlap requires both _meta and an application namespace.
+	if len(txNamespaces) < 2 {
+		return nil
+	}
+
+	for _, ns := range txNamespaces {
+		if ns.NsId != committerpb.MetaNamespaceID || len(ns.ReadsOnly) == 0 {
+			continue
+		}
+		reads := make(map[string]struct{}, len(ns.ReadsOnly))
+		for _, read := range ns.ReadsOnly {
+			reads[string(read.Key)] = struct{}{}
+		}
+		return reads
+	}
+
+	return nil
 }
 
 func (rw *readWriteKeys) size() int {

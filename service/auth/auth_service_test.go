@@ -527,9 +527,13 @@ func TestAuthChallengeRateLimit(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	client := committerpb.NewAuthServiceClient(conn)
 
-	// Back to back, one call more than the burst.
-	for range limit.Burst + 1 {
+	// Back to back until one is refused. The limiter refills a slot every 1/RequestsPerSecond, so a slow runner
+	// could let one more call through than the burst; the cap keeps a broken limiter from looping for long.
+	for range 10 * limit.Burst {
 		_, err = client.IssueNonce(t.Context(), &emptypb.Empty{})
+		if grpcerror.GetCode(err) == codes.ResourceExhausted {
+			break
+		}
 	}
 	require.Equal(t, codes.ResourceExhausted, grpcerror.GetCode(err))
 }

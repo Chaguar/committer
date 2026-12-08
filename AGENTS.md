@@ -112,6 +112,7 @@ Detailed architectural documentation is available in the `docs/` directory:
 
 - `docs/setup.md`: Prerequisites and quick start guide
 - `docs/coordinator.md`: Coordinator service architecture and workflow
+- `docs/conflict-set-manager.md`: Conflict-set scheduling contract for external consumers
 - `docs/validator-committer.md`: VC service internals and database schema
 - `docs/sidecar.md`: Sidecar middleware design and recovery
 - `docs/verification-service.md`: Signature verification details

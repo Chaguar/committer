@@ -210,9 +210,11 @@ load-profile:
     #                        It requires all provided identities to sign (all peer organizations
     #                        if loaded form the 'artifacts-path').
     #                        The 'seed' and 'key-path' fields are ignored when using MSP.
-    #   ECDSA, EDDSA, BLS - Use synthetic identities generated from 'seed' (or loaded from 'key-path').
+    #   ECDSA, EDDSA, BLS, ML-DSA - Use keys generated from 'seed' (or loaded from 'key-path').
     #                        No Fabric PKI required. Useful for performance testing.
     #                        The 'msp-identities' field is ignored when using these.
+    #                        ML-DSA generates ML-DSA-65 keys. File-backed ML-DSA requires a seed-only
+    #                        DER PKCS#8 signing key and a DER SubjectPublicKeyInfo or PEM signing certificate.
     namespace-policies:
       # Example: MSP-based endorsement (requires 'artifacts-path' with crypto materials).
       0:

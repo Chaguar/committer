@@ -18,6 +18,7 @@ SPDX-License-Identifier: Apache-2.0
 5.  [Dependency Graph Management](#5-dependency-graph-management)
     * [A. Dependency Types](#a-dependency-types)
     * [B. Identifying Dependency-Free Transactions](#b-identifying-dependency-free-transactions)
+    * [C. Conflict-Set Manager for External Consumers](#c-conflict-set-manager-for-external-consumers)
 6.  [gRPC Service API](#6-grpc-service-api)
 7.  [Failure and Recovery](#7-failure-and-recovery)
 
@@ -166,6 +167,11 @@ committed before $T_i$, preventing $T_j$'s write from being overwritten and lost
 Transactions that have no outgoing edges in the graph (an out-degree of zero) have no outstanding dependencies. These are the transactions that the Coordinator
 identifies and sends out for parallel validation and commit.
 
+### C. Conflict-Set Manager for External Consumers
+
+The coordinator does not use `ConflictSetManager`. See the
+[external consumer guide](conflict-set-manager.md) for its scheduling and input contract.
+
 ## 6. gRPC Service API
 
 The Coordinator exposes a gRPC API (`CoordinatorClient`) that is primarily used by the Sidecar for sending blocks and managing state.
@@ -221,8 +227,8 @@ If so, it returns the existing status without re-committing the transaction, ens
 
 ## Combined live transaction results
 
-Verifier and VC feedback use `servicepb.TxStatusBatch.tx_result`. Each `TxResult` contains the shared `TxStatus` plus optional blind-write versions. Verifier results and status-only lookup adapters have no version payload.
+Verifier and VC feedback use `servicepb.TxStatusBatch.tx_result`. Each `TxResult` contains the unchanged shared `TxStatus` plus optional blind-write versions. Verifier results and status-only lookup adapters have no version payload. VC returns versions for committed live results.
 
 Managers track transactions by block number and transaction position. Dropping an untracked/duplicate response removes its entire result, including versions. Accounting counts result entries plus checkpoint feedback, never version keys.
 
-Results are queued before dependency nodes are released. Pending Coordinator resubmissions retain this ordering.
+Results are queued before dependency nodes are released. Pending Coordinator resubmissions retain this ordering. When VC finds an already-committed transaction at the same height, it returns the stored status without blind-write versions: historical assigned versions are not persisted, and current state may reflect later writes.

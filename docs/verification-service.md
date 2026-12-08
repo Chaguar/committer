@@ -163,20 +163,24 @@ verification mechanics.
 
 ### Signing Input
 
-The namespace data is first ASN.1 DER-encoded via `TxNamespace.ASN1Marshal(txID)` to produce a
-deterministic byte sequence. Both policy types verify signatures over this data, but differ in
-how hashing is applied:
+The verifier obtains the canonical ASN.1 DER signing bytes from
+`tx.Namespaces[i].QuickASN1Marshal(txID, tx.Metadata)`. The transaction ID and metadata are part
+of the signing input. How those bytes are used depends on the policy and signature scheme:
 
-- **Threshold rules**: The committer computes `SHA256` explicitly and calls `verifyDigest(digest, sig)`.
-- **MSP rules**: The committer passes the raw ASN.1 bytes to the MSP's `identity.Verify(msg, sig)`,
-  which internally computes `SHA256(msg)` before verification.
+- **Threshold rules (ECDSA, BLS, EdDSA)**: The committer computes `SHA256` explicitly and calls
+  `verifyDigest(digest, sig)`.
+- **Threshold rules (ML-DSA)**: The committer verifies the signature over the raw ASN.1 bytes with pure
+  ML-DSA and an empty context. It does not prehash them.
+- **MSP rules**: The committer passes the raw ASN.1 bytes to the MSP's `identity.Verify(msg, sig)`.
+  ML-DSA and Ed25519 verify the full message. For ECDSA, the MSP hashes the message using its
+  configured signature hash family.
 
 ### Threshold Rule Verification
 
-The verifier ASN.1-encodes the namespace data, computes `SHA256` of the result,
-and verifies the signature against the configured public key. The `Identity` field in the
-endorsement is ignored — only the `Endorsement` (signature bytes) is used, since the public key
-is already embedded in the policy.
+The verifier ASN.1-encodes the namespace data and verifies the signature against the configured
+public key. ECDSA, BLS, and EdDSA verify over `SHA256` of the encoded data; ML-DSA verifies over the
+encoded data itself. Only the first endorsement's signature is verified. Its `Identity` field
+is ignored because the public key is already embedded in the policy.
 
 ### MSP Rule Verification
 
@@ -636,4 +640,4 @@ The `VerifyNs()` method in the `signature.NsVerifier` verifies signatures for a 
 
 ## Result transport
 
-Verification streams return `servicepb.TxStatusBatch.tx_result`, with one `TxResult` wrapping each shared status. Verifier results have empty blind-write versions: version assignment belongs to VC.
+Verification streams return `servicepb.TxStatusBatch.tx_result`, with one `TxResult` wrapping each unchanged shared status. Verifier results have empty blind-write versions: version assignment belongs to VC. Input transactions, endorsements and signature verification semantics are unchanged.

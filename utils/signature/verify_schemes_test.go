@@ -25,6 +25,8 @@ import (
 	"github.com/Chaguar/committer/utils/testsig"
 )
 
+const publicKeyPEMType = "PUBLIC KEY"
+
 func TestNewNsVerifierFromKey(t *testing.T) {
 	t.Parallel()
 
@@ -77,7 +79,7 @@ func TestEcdsaVerifierErrors(t *testing.T) {
 		{
 			name: "invalid public key data",
 			pemData: pem.EncodeToMemory(&pem.Block{
-				Type:  "PUBLIC KEY",
+				Type:  publicKeyPEMType,
 				Bytes: []byte("invalid data"),
 			}),
 			expectedErr: "cannot parse public key",
@@ -99,7 +101,7 @@ func TestEcdsaVerifierErrors(t *testing.T) {
 		require.NoError(t, err)
 
 		pemBytes := pem.EncodeToMemory(&pem.Block{
-			Type:  "PUBLIC KEY",
+			Type:  publicKeyPEMType,
 			Bytes: pubKeyBytes,
 		})
 
@@ -343,7 +345,7 @@ func TestRSAKeyRejection(t *testing.T) {
 	require.NoError(t, err)
 
 	pemBytes := pem.EncodeToMemory(&pem.Block{
-		Type:  "PUBLIC KEY",
+		Type:  publicKeyPEMType,
 		Bytes: pubKeyBytes,
 	})
 
@@ -369,7 +371,7 @@ func TestECDSACurveVariations(t *testing.T) {
 			pubKeyBytes, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
 			require.NoError(t, err)
 
-			pubKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubKeyBytes})
+			pubKeyPEM := pem.EncodeToMemory(&pem.Block{Type: publicKeyPEMType, Bytes: pubKeyBytes})
 
 			verifier, err := signature.NewNsVerifierFromKey(signature.Ecdsa, pubKeyPEM)
 			require.NoError(t, err)

@@ -24,6 +24,7 @@ import (
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/utils/signature"
 	"github.com/Chaguar/committer/utils/test"
+	"github.com/Chaguar/committer/utils/testsig"
 )
 
 // testChannelID is a shared channel ID used by sidecar mapping/relay tests.
@@ -535,6 +536,32 @@ func TestSystemNamespaceFormValidation(t *testing.T) {
 	}
 }
 
+func TestCheckMetaNamespaceMLDSAThreshold(t *testing.T) {
+	t.Parallel()
+	_, der := testsig.NewKeyPair(signature.Mldsa)
+
+	for _, tc := range []struct {
+		name           string
+		key            []byte
+		expectedStatus committerpb.Status
+	}{
+		{"valid SPKI", der, statusNotYetValidated},
+		{"truncated SPKI", der[:len(der)-1], committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pol := &applicationpb.NamespacePolicy{Rule: &applicationpb.NamespacePolicy_ThresholdRule{
+				ThresholdRule: &applicationpb.ThresholdRule{Scheme: signature.Mldsa, PublicKey: tc.key},
+			}}
+			ns := &applicationpb.TxNamespace{
+				NsId:       committerpb.MetaNamespaceID,
+				ReadWrites: []*applicationpb.ReadWrite{{Key: []byte("2"), Value: protoutil.MarshalOrPanic(pol)}},
+			}
+			require.Equal(t, tc.expectedStatus, checkMetaNamespace(ns))
+		})
+	}
+}
+
 func TestCheckpointValueForm(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -905,4 +932,21 @@ func verifyKeysNamespace(ns *applicationpb.TxNamespace) committerpb.Status {
 		Namespaces:   []*applicationpb.TxNamespace{ns},
 		Endorsements: dummyEndorsements(1),
 	})
+}
+
+func TestFinalStatusPublishesBlindVersions(t *testing.T) {
+	t.Parallel()
+	block := &blockWithStatus{
+		block:    &common.Block{Header: &common.BlockHeader{Number: 1}},
+		txStatus: make([]committerpb.Status, 1), blindWriteVersions: make([][]*committerpb.NamespaceWriteVersions, 1),
+	}
+	block.pendingCount.Store(1)
+	versions := versionTestBlock().writeVersions[0]
+
+	require.NoError(t, block.setFinalStatus(0, committerpb.Status_COMMITTED, versions))
+	require.Zero(t, block.pendingCount.Load())
+	require.Equal(t, versions, block.blindWriteVersions[0])
+
+	require.ErrorContains(t, block.setFinalStatus(0, committerpb.Status_COMMITTED, nil), "two results for a TX")
+	require.Equal(t, versions, block.blindWriteVersions[0])
 }

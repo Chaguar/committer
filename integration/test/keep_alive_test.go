@@ -140,11 +140,12 @@ func TestKeepAliveQueryDeadConnectionDetection(t *testing.T) {
 func TestKeepAliveSidecarStreamSlotRelease(t *testing.T) {
 	t.Parallel()
 
+	// Sized so the runtime's own sidecar streams + this test's stream fill every slot, so the next
+	// OpenNotificationStream is rejected.
+	const maxConcurrentStreams = 4
 	c := startKeepAliveRuntime(t, keepAliveConfig{
-		permitWithoutStream: false,
-		// maxConcurrentStreams is sized so the runtime's own sidecar streams + this
-		// test's stream fill every slot, so the next OpenNotificationStream is rejected.
-		maxConcurrentStreams: 4,
+		permitWithoutStream:  false,
+		maxConcurrentStreams: maxConcurrentStreams,
 	})
 
 	addr := c.SystemConfig.Services.Sidecar.GrpcEndpoint.Address()
@@ -156,6 +157,10 @@ func TestKeepAliveSidecarStreamSlotRelease(t *testing.T) {
 		MetricsConnectionParameters: metricsConnectionParams,
 		MetricName:                  sidecarActiveConnectionsMetric,
 	}
+	activeStreamsMetric := test.GetMetricValueParameters{
+		MetricsConnectionParameters: metricsConnectionParams,
+		MetricName:                  sidecarActiveStreamsMetric,
+	}
 
 	// Connections open on the sidecar before our client connects.
 	prevActiveConnections := test.GetCounterOrGaugeValueFromURL(t, activeConnectionsMetric)
@@ -163,6 +168,12 @@ func TestKeepAliveSidecarStreamSlotRelease(t *testing.T) {
 	proxy, conn := dialThroughProxy(t, addr, clientCreds)
 
 	sendSidecarInitialMessage(t, conn)
+
+	// The proxied stream may still be on its way to the sidecar. Wait until it holds its slot, or the next
+	// stream can arrive first, take the last slot and be admitted instead of rejected.
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		require.Equal(ct, maxConcurrentStreams, test.GetCounterOrGaugeValueFromURL(ct, activeStreamsMetric))
+	}, 30*time.Second, 200*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	t.Cleanup(cancel)

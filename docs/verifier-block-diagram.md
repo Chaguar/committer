@@ -298,7 +298,7 @@ Transaction arrives with multiple namespaces:
               │   └─► Evaluate policy (AND/OR/NOutOf)
               │
               └─► Threshold Policy (ThresholdRule)
-                  └─► Verify threshold signature (ECDSA/EdDSA/BLS)
+                  └─► Verify threshold signature (ECDSA/EdDSA/BLS/ML-DSA)
 
 Result:
   ├─► All namespaces valid: COMMITTED

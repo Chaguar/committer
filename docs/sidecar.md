@@ -651,3 +651,13 @@ When the Sidecar restarts after a failure, it follows these steps:
 
 When a sidecar fails and restarts, the client should assume that no state is persisted at the sidecar and,
 therefore, needs to resubmit the transaction IDs of interest for which it has not yet received a status update.
+
+## Committed write versions
+
+`StreamBlocks` includes `TxEvent.committed_write_versions` when `include_read_write_sets` is true and the transaction status is `COMMITTED`. Namespace and status filters apply to them as well. Each entry contains a key and its committed version. Match these entries to the original transaction writes using the namespace ID and key. Do not match them by list position.
+
+Each version is the key's version right after this transaction's write: zero for a new key, otherwise the previous version plus one. Sidecar derives read-write versions from the transaction and takes blind-write versions from VC. Events for invalid or rejected transactions carry no versions.
+
+Sidecar pairs each VC result with its transaction by transaction ID, block number, and transaction position. It appends derived regular-write versions to the reported blind-write versions within matching namespaces.
+
+After a Coordinator restart, replayed already-committed transactions may have no blind-write versions. Sidecar still derives regular-write versions from the original committed transaction, but omits blind-write keys that have no reported version. For each such write, consumers must treat its version as unknown and invalidate any previously cached version for that key; query current state when an exact value/version pair is required. The current database version is not a substitute for the version assigned to a historical write.

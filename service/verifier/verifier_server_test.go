@@ -8,14 +8,19 @@ package verifier
 
 import (
 	"context"
+	"crypto/mldsa"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
 	"github.com/Chaguar/common/common/policydsl"
+	"github.com/Chaguar/common/msp"
 	"github.com/Chaguar/common/protoutil"
+	"github.com/Chaguar/common/tools/cryptogen"
+	"github.com/Chaguar/common/utils/certificate"
 	"github.com/Chaguar/common/utils/testcrypto"
 	"github.com/stretchr/testify/require"
 
@@ -159,87 +164,192 @@ func TestMinimalInput(t *testing.T) {
 
 func TestSignatureRule(t *testing.T) {
 	t.Parallel()
+	for _, keyAlgorithm := range []string{cryptogen.ECDSA, cryptogen.MLDSA65} {
+		t.Run(keyAlgorithm, func(t *testing.T) {
+			t.Parallel()
+			checkSignatureRule(t, keyAlgorithm)
+		})
+	}
+}
+
+func checkSignatureRule(t *testing.T, keyAlgorithm string) {
+	t.Helper()
 	config, serverConfig := defaultConfigQuickCutoff()
 	c := newTestState(t, config, serverConfig)
 
 	stream, err := c.Client.StartStream(t.Context())
 	require.NoError(t, err)
 
-	cp := defaultCryptoParameters(t)
-	err = stream.Send(&servicepb.VerifierBatch{Update: cp.update})
-	require.NoError(t, err)
-
-	signingIdentities, err := testcrypto.GetPeersIdentities(cp.cryptoPath)
-	require.NoError(t, err)
-	serializedSigningIdentities := make([][]byte, len(signingIdentities))
-	for i, si := range signingIdentities {
-		siBytes, serErr := si.Serialize()
-		require.NoError(t, serErr)
-		serializedSigningIdentities[i] = siBytes
-	}
-
-	nsPolicy := &applicationpb.NamespacePolicy{
-		Rule: &applicationpb.NamespacePolicy_MspRule{
-			MspRule: protoutil.MarshalOrPanic(
-				policydsl.Envelope(policydsl.And(policydsl.SignedBy(0), policydsl.SignedBy(1)),
-					serializedSigningIdentities),
-			),
-		},
-	}
-
+	const namespace = "2"
+	configTx, identities := signatureRuleCrypto(t, keyAlgorithm)
+	authorized := identities[:2]
 	update := &servicepb.VerifierUpdates{
+		Config: configTx,
 		NamespacePolicies: &applicationpb.NamespacePolicies{
-			Policies: []*applicationpb.PolicyItem{
-				policy.MakePolicy(t, "2", nsPolicy),
-			},
+			Policies: []*applicationpb.PolicyItem{signatureRulePolicy(t, namespace, authorized)},
 		},
 	}
 
-	tx1 := &applicationpb.Tx{
-		Namespaces: []*applicationpb.TxNamespace{{
-			NsId:      "2",
-			NsVersion: 0,
-			BlindWrites: []*applicationpb.Write{{
-				Key: []byte("0011"),
-			}},
-		}},
+	var cachedReq *servicepb.TxWithRef
+	for _, tc := range []struct {
+		name       string
+		certType   int
+		identities []msp.SigningIdentity
+		tamper     bool
+		status     committerpb.Status
+	}{
+		{
+			name: "cached certificate IDs", certType: testsig.CreatorID,
+			identities: authorized, status: committerpb.Status_COMMITTED,
+		},
+		{
+			name: "full certificates", certType: testsig.CreatorCertificate,
+			identities: authorized, status: committerpb.Status_COMMITTED,
+		},
+		{
+			name: "tampered signed data", certType: testsig.CreatorCertificate, identities: authorized,
+			tamper: true, status: committerpb.Status_ABORTED_SIGNATURE_INVALID,
+		},
+		{
+			name: "client not named in policy from an authorized MSP", certType: testsig.CreatorCertificate,
+			identities: identities[1:], status: committerpb.Status_ABORTED_SIGNATURE_INVALID,
+		},
+	} {
+		t.Log(tc.name)
+		signer, signerErr := testsig.NewNsEndorserFromMsp(tc.certType, tc.identities...)
+		require.NoError(t, signerErr)
+		req := &servicepb.TxWithRef{Ref: committerpb.NewTxRef(fakeTxID, 1, 1), Content: makeTX(namespace)}
+		endorse(t, req.Content, signer)
+		if tc.tamper {
+			req.Content.Namespaces[0].BlindWrites[0].Key = []byte("changed after signing")
+		}
+
+		requireTestCase(t, stream, &testCase{update: update, req: req, expectedStatus: tc.status})
+		update = nil
+		if tc.certType == testsig.CreatorID {
+			cachedReq = req
+		}
 	}
 
-	data, err := tx1.Namespaces[0].ASN1Marshal(fakeTxID, tx1.Metadata)
-	require.NoError(t, err)
-
-	for _, certType := range []int{testsig.CreatorCertificate, testsig.CreatorID} {
-		signer, signerErr := testsig.NewNsEndorserFromMsp(certType, signingIdentities...)
-		require.NoError(t, signerErr)
-		sig, signerErr := signer.Endorse(data)
-		require.NoError(t, signerErr)
-		tx1.Endorsements = []*applicationpb.Endorsements{sig}
-
-		requireTestCase(t, stream, &testCase{
-			update: update,
-			req: &servicepb.TxWithRef{
-				Ref: committerpb.NewTxRef(fakeTxID, 1, 1), Content: tx1,
-			},
-			expectedStatus: committerpb.Status_COMMITTED,
-		})
-	}
-
-	// Update the config block to have SampleChaguar profile instead of
-	// the default TwoOrgsSampleChaguar.
+	// Recheck the same valid endorsement after its MSPs leave the channel.
 	configBlock, err := testcrypto.CreateOrExtendConfigBlockWithCrypto(t.TempDir(), &testcrypto.ConfigBlock{})
 	require.NoError(t, err)
-	update = &servicepb.VerifierUpdates{
-		Config: &applicationpb.ConfigTransaction{
-			Envelope: configBlock.Data.Data[0],
+	requireTestCase(t, stream, &testCase{
+		update: &servicepb.VerifierUpdates{
+			Config: &applicationpb.ConfigTransaction{Envelope: configBlock.Data.Data[0]},
 		},
+		req:            cachedReq,
+		expectedStatus: committerpb.Status_ABORTED_SIGNATURE_INVALID,
+	})
+}
+
+func signatureRulePolicy(t *testing.T, namespace string, identities []msp.SigningIdentity) *applicationpb.PolicyItem {
+	t.Helper()
+	serialized := make([][]byte, len(identities))
+	for i, id := range identities {
+		var err error
+		serialized[i], err = id.Serialize()
+		require.NoError(t, err)
+	}
+	return policy.MakePolicy(t, namespace, &applicationpb.NamespacePolicy{
+		Rule: &applicationpb.NamespacePolicy_MspRule{
+			MspRule: protoutil.MarshalOrPanic(policydsl.Envelope(
+				policydsl.And(policydsl.SignedBy(0), policydsl.SignedBy(1)), serialized,
+			)),
+		},
+	})
+}
+
+func signatureRuleCrypto(t *testing.T, keyAlgorithm string) (*applicationpb.ConfigTransaction, []msp.SigningIdentity) {
+	t.Helper()
+	const org = "peer-org-0"
+	const user = "other"
+	const domain = org + ".com"
+	config := &testcrypto.ConfigBlock{
+		PeerOrganizationCount: 2,
+		PublicKeyAlgorithm:    keyAlgorithm,
+		OrgUsers:              map[string][]string{org: {user}},
 	}
 
+	cryptoPath := t.TempDir()
+	block, err := testcrypto.CreateOrExtendConfigBlockWithCrypto(cryptoPath, config)
+	require.NoError(t, err)
+
+	identities, err := testcrypto.GetPeersIdentities(cryptoPath)
+	require.NoError(t, err)
+	require.Len(t, identities, int(config.PeerOrganizationCount))
+
+	// This client shares an MSP with an authorized signer but is not named in the policy.
+	named, err := testcrypto.GetSigningIdentities(&msp.DirLoadParameters{
+		MspName: org,
+		MspDir: filepath.Join(cryptoPath, cryptogen.PeerOrganizationsDir,
+			domain, cryptogen.UsersDir, user+"@"+domain, cryptogen.MSPDir),
+	})
+	require.NoError(t, err)
+	identities = append(identities, named...)
+
+	if keyAlgorithm == cryptogen.MLDSA65 {
+		for _, identity := range identities {
+			requireMLDSA65Identity(t, identity)
+		}
+	}
+
+	return &applicationpb.ConfigTransaction{Envelope: block.Data.Data[0]}, identities
+}
+
+func requireMLDSA65Identity(t *testing.T, identity msp.SigningIdentity) {
+	t.Helper()
+	certPEM, err := identity.GetCertificatePEM()
+	require.NoError(t, err)
+	cert, err := certificate.GetCertFromBytes(certPEM)
+	require.NoError(t, err)
+
+	pub, ok := cert.PublicKey.(*mldsa.PublicKey)
+	require.Truef(t, ok, "expected ML-DSA key for %s, got %T", identity.GetMSPIdentifier(), cert.PublicKey)
+	require.Equal(t, mldsa.MLDSA65(), pub.Parameters(), identity.GetMSPIdentifier())
+}
+
+func TestMLDSAThresholdMixedStream(t *testing.T) {
+	t.Parallel()
+	config, serverConfig := defaultConfigQuickCutoff()
+	c := newTestState(t, config, serverConfig)
+	stream, err := c.Client.StartStream(t.Context())
+	require.NoError(t, err)
+
+	cp := defaultCryptoParameters(t)
+	signingKey, verificationKey := testsig.NewKeyPair(signature.Mldsa)
+	signer, err := testsig.NewNsEndorserFromKey(signature.Mldsa, signingKey)
+	require.NoError(t, err)
+	nsPolicy := &applicationpb.NamespacePolicy{Rule: &applicationpb.NamespacePolicy_ThresholdRule{
+		ThresholdRule: &applicationpb.ThresholdRule{Scheme: signature.Mldsa, PublicKey: verificationKey},
+	}}
+	policies := cp.update.NamespacePolicies
+	policies.Policies = append(policies.Policies, policy.MakePolicy(t, "2", nsPolicy))
+
+	// Step 1: A valid ECDSA endorsement cannot rescue an invalid ML-DSA endorsement.
+	t.Log("Step 1: Reject a mixed transaction with an invalid ML-DSA endorsement")
+	badTx := makeTX("1", "2")
+	legacy, err := cp.dataTxEndorser.EndorseTxNs("bad", badTx, 0)
+	require.NoError(t, err)
+	invalid := testsig.CreateEndorsementsForThresholdRule([]byte{1})[0]
+	badTx.Endorsements = []*applicationpb.Endorsements{legacy, invalid}
 	requireTestCase(t, stream, &testCase{
-		update: update,
-		req: &servicepb.TxWithRef{
-			Ref: committerpb.NewTxRef(fakeTxID, 1, 1), Content: tx1,
-		},
+		update:         cp.update,
+		req:            &servicepb.TxWithRef{Ref: committerpb.NewTxRef("bad", 1, 0), Content: badTx},
 		expectedStatus: committerpb.Status_ABORTED_SIGNATURE_INVALID,
+	})
+
+	// Step 2: Both policies still verify on the same stream.
+	t.Log("Step 2: Accept a later mixed transaction with both valid endorsements")
+	goodTx := makeTX("1", "2")
+	legacy, err = cp.dataTxEndorser.EndorseTxNs("good", goodTx, 0)
+	require.NoError(t, err)
+	pq, err := signer.EndorseTxNs("good", goodTx, 1)
+	require.NoError(t, err)
+	goodTx.Endorsements = []*applicationpb.Endorsements{legacy, pq}
+	requireTestCase(t, stream, &testCase{
+		req:            &servicepb.TxWithRef{Ref: committerpb.NewTxRef("good", 1, 1), Content: goodTx},
+		expectedStatus: committerpb.Status_COMMITTED,
 	})
 }
 

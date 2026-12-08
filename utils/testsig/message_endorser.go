@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package testsig
 
 import (
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 
@@ -30,6 +31,11 @@ type (
 		identities []msp.SigningIdentity
 		mspIDs     [][]byte
 		certsBytes [][]byte
+	}
+
+	// mlDSAEndorser signs the raw message without prehashing.
+	mlDSAEndorser struct {
+		key *mldsa.PrivateKey
 	}
 
 	// keyEndorser endorse a raw message using a signing key.
@@ -58,6 +64,15 @@ func (s *mspEndorser) Endorse(msg []byte) (*applicationpb.Endorsements, error) {
 		}
 	}
 	return CreateEndorsementsForSignatureRule(signatures, s.mspIDs, s.certsBytes, s.certType), nil
+}
+
+// Endorse signs the original message, not a digest.
+func (d *mlDSAEndorser) Endorse(msg []byte) (*applicationpb.Endorsements, error) {
+	sig, err := d.key.Sign(nil, msg, nil)
+	if err != nil {
+		return nil, errors.Wrap(err, "signing failed")
+	}
+	return CreateEndorsementsForThresholdRule(sig)[0], nil
 }
 
 // Endorse endorses a digest of the given message.

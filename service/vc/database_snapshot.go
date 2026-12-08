@@ -272,8 +272,9 @@ func (db *database) createSnapshotDatabase(ctx context.Context, databaseName str
 // catalog to report COMPLETE after either creation or duplicate-name reuse. Source stays
 // live. We clone as of current time (no AS OF): sidecar drains before and after snapshot
 // TX and no user TX commits until snapshot is fully processed, so "now" is exact cut.
-// Cloning requires a snapshot schedule on source keyspace; without it YugabyteDB returns
-// "Could not find snapshot schedule for namespace".
+// Cloning needs a PITR snapshot schedule on the source keyspace. A missing schedule returns
+// "Could not find snapshot schedule for namespace"; in YugabyteDB 2025.2.9, an empty schedule
+// returns "No snapshots have been created for schedule".
 func (db *database) createYugabyteSnapshotDatabase(ctx context.Context, cloneName, srcName string) error {
 	clone := pgx.Identifier{cloneName}.Sanitize()
 	src := pgx.Identifier{srcName}.Sanitize()

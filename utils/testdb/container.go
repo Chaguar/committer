@@ -30,10 +30,12 @@ import (
 )
 
 const (
-	defaultYugabyteImage = "yugabytedb/yugabyte:2025.2.0.1-b1"
+	// DefaultYugabyteImage is the YugabyteDB image used across unit and integration tests.
+	// Must match the version in scripts/get-and-start-yuga.sh.
+	DefaultYugabyteImage = "yugabytedb/yugabyte:2025.2.9.0-b87"
 	// DefaultPostgresImage is the official PostgreSQL image used across unit and integration tests.
 	// Must match the version in scripts/get-and-start-postgres.sh.
-	DefaultPostgresImage            = "postgres:18.3-alpine3.23"
+	DefaultPostgresImage            = "postgres:19.0-alpine3.23"
 	defaultDBDeploymentTemplateName = test.DockerNamesPrefix + "_%s_unit_tests"
 
 	// container's Memory and CPU management.
@@ -153,7 +155,7 @@ func (dc *DatabaseContainer) initDefaults() error { //nolint:gocognit
 	switch dc.DatabaseType {
 	case YugaDBType:
 		if dc.Image == "" {
-			dc.Image = defaultYugabyteImage
+			dc.Image = DefaultYugabyteImage
 		}
 
 		if dc.Cmd == nil {
@@ -523,9 +525,9 @@ func (dc *DatabaseContainer) EnsureNodeReadinessByLogs(t *testing.T, requiredOut
 	}, 45*time.Second, 250*time.Millisecond)
 }
 
-// EnsureSnapshotSchedule creates a YugabyteDB snapshot schedule for dbName.
-// It registers cleanup before the test database is dropped. This is a no-op for
-// non-YugabyteDB containers.
+// EnsureSnapshotSchedule creates a YugabyteDB snapshot schedule for dbName
+// and waits for its first completed snapshot. It registers cleanup before the
+// test database is dropped and is a no-op for non-YugabyteDB containers.
 func (dc *DatabaseContainer) EnsureSnapshotSchedule(t *testing.T, dbName string) {
 	t.Helper()
 	if dc.DatabaseType != YugaDBType {
@@ -536,10 +538,6 @@ func (dc *DatabaseContainer) EnsureSnapshotSchedule(t *testing.T, dbName string)
 	masterAddr := dc.GetContainerConnectionDetails(t).Host + ":7100"
 	t.Logf("creating snapshot schedule for ysql.%s", dbName)
 
-	output := dc.ExecuteCommand(t, createSnapshotScheduleCmd(masterAddr, dbName))
-	scheduleID := parseSnapshotScheduleID(t, output)
-
-	t.Cleanup(func() {
-		dc.ExecuteCommand(t, deleteSnapshotScheduleCmd(masterAddr, scheduleID))
-	})
+	admin := ybAdmin{dc: dc, masterAddr: masterAddr}
+	admin.ensureSnapshotSchedule(t, dbName)
 }

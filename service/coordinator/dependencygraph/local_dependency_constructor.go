@@ -41,10 +41,10 @@ type (
 		metrics         *perfMetrics
 	}
 
-	// TransactionBatch holds a batch of transactions to be included in the
-	// dependency graph. The id field denotes the order in which the batch
-	// needs to be processed.
+	// TransactionBatch holds a batch of transactions to be included in the dependency graph.
 	TransactionBatch struct {
+		// ID controls processing order. When using local dependency constructors, IDs
+		// must start at 1 and increase by 1 without gaps or repeats.
 		ID  uint64
 		Txs []*servicepb.TxWithRef
 	}

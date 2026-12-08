@@ -387,7 +387,7 @@ func TestSidecarConfigRecovery(t *testing.T) {
 		return !env.coordinator.IsStreamActive()
 	}, 2*time.Second, 250*time.Millisecond)
 
-	// Important: Close the sidecar explicitly to release LevelDB resources
+	// Important: Close the sidecar explicitly to release block-store resources
 	require.NotNil(t, env.sidecar)
 
 	t.Log("Stop all servers of party 0 (initial ID)")

@@ -18,6 +18,7 @@ SPDX-License-Identifier: Apache-2.0
 5.  [Dependency Graph Management](#5-dependency-graph-management)
     * [A. Dependency Types](#a-dependency-types)
     * [B. Identifying Dependency-Free Transactions](#b-identifying-dependency-free-transactions)
+    * [C. Conflict-Set Manager for External Consumers](#c-conflict-set-manager-for-external-consumers)
 6.  [gRPC Service API](#6-grpc-service-api)
 7.  [Failure and Recovery](#7-failure-and-recovery)
 
@@ -165,6 +166,11 @@ committed before $T_i$, preventing $T_j$'s write from being overwritten and lost
 
 Transactions that have no outgoing edges in the graph (an out-degree of zero) have no outstanding dependencies. These are the transactions that the Coordinator
 identifies and sends out for parallel validation and commit.
+
+### C. Conflict-Set Manager for External Consumers
+
+The coordinator does not use `ConflictSetManager`. See the
+[external consumer guide](conflict-set-manager.md) for its scheduling and input contract.
 
 ## 6. gRPC Service API
 

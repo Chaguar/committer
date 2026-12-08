@@ -49,9 +49,6 @@ type (
 )
 
 const (
-	// latest LTS.
-	defaultImage = "yugabytedb/yugabyte:2025.2.0.1-b1"
-
 	networkPrefix = "sc_yuga_net_"
 	masterPort    = "7100"
 	tabletPort    = "9100"
@@ -137,7 +134,7 @@ func StartYugaCluster(ctx context.Context, t *testing.T, numberOfMasters, number
 func (cc *YugaClusterController) createNode(role string) {
 	node := &testdb.DatabaseContainer{
 		Name:         fmt.Sprintf("%s_yuga_%s_%s", test.DockerNamesPrefix, role, uuid.New().String()),
-		Image:        defaultImage,
+		Image:        testdb.DefaultYugabyteImage,
 		Role:         role,
 		DatabaseType: testdb.YugaDBType,
 		// All nodes join the same Docker network so they can resolve each

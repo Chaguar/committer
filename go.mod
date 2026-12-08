@@ -7,7 +7,7 @@ module github.com/Chaguar/committer
 go 1.27.3
 
 require (
-	github.com/Chaguar/common v0.2.14-0.20261116135321-cd75be274275
+	github.com/Chaguar/common v0.2.19-0.20261207120915-329b4f41215f
 	github.com/Shopify/toxiproxy/v2 v2.12.0
 	github.com/cenkalti/backoff/v5 v5.0.3
 	github.com/cockroachdb/errors v1.14.0
@@ -193,5 +193,3 @@ require (
 	moul.io/http2curl/v2 v2.3.0 // indirect
 	mvdan.cc/gofumpt v0.10.0 // indirect
 )
-
-replace github.com/Chaguar/common => github.com/dean-amar/fabric-x-common v0.0.0-20261202131922-5167083c6b52

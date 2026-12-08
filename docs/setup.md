@@ -127,7 +127,7 @@ It is possible to use your own YugabyteDB instance by setting the following envi
 This will instruct the test harness to connect to your local DB instance at port 5433, rather than creating any Docker instance.
 YugabyteDB's [quick start guide](https://docs.yugabyte.com/preview/quick-start/) offers more information on how to install and run the database locally.
 
-**PostgreSQL Support:** The project supports PostgreSQL 18 or later. Docker images use `postgres:18.3-alpine3.23`.
+**PostgreSQL Support:** The project supports PostgreSQL 18 or later. Docker images use `postgres:19.0-alpine3.23`.
 
 Example: Start Yugabyte via docker
 
@@ -135,7 +135,7 @@ Example: Start Yugabyte via docker
 docker run --name sc_yugabyte_unit_tests \
   --platform linux/amd64 \
   -p 5433:5433 \
-  -d yugabytedb/yugabyte:2025.2.0.1-b1 \
+  -d yugabytedb/yugabyte:2025.2.9.0-b87 \
   bin/yugabyted start \
   --background=false \
   --advertise_address=0.0.0.0 \

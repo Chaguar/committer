@@ -137,6 +137,7 @@ type OrdererTestParameters struct {
 	NumIDs                uint32
 	ServerPerID           int
 	PeerOrganizationCount uint32
+	PublicKeyAlgorithm    string
 	OrdererConfig         *OrdererConfig
 	ServerTLSConfig       connection.TLSConfig
 	ClientTLSConfig       connection.TLSConfig
@@ -194,6 +195,7 @@ func NewOrdererTestEnv(tb testing.TB, p *OrdererTestParameters) *OrdererTestEnv 
 		ChannelID:             p.ChanID,
 		OrdererEndpoints:      filterEndpoints(allEndpoints, p.InitialNumIDs),
 		PeerOrganizationCount: p.PeerOrganizationCount,
+		PublicKeyAlgorithm:    p.PublicKeyAlgorithm,
 	})
 	require.NoError(tb, err)
 	p.OrdererConfig.ArtifactsPath = p.ArtifactsPath
@@ -313,6 +315,9 @@ func (e *OrdererTestEnv) SubmitConfigBlock(
 		for _, m := range prevConfigMaterial.OrdererOrganizations {
 			c.OrdererEndpoints = append(c.OrdererEndpoints, m.Endpoints...)
 		}
+	}
+	if c.PublicKeyAlgorithm == "" {
+		c.PublicKeyAlgorithm = e.PublicKeyAlgorithm
 	}
 	if c.PeerOrganizationCount == 0 {
 		c.PeerOrganizationCount = uint32(len(prevConfigMaterial.ApplicationOrganizations)) // #nosec G115

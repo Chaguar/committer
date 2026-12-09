@@ -136,9 +136,10 @@ func TestCrashWhenNonIdle(t *testing.T) {
 
 	// After all failure scenarios are executed, we should ensure that
 	// a few more transactions are being committed.
-	count := c.CountStatus(t, committerpb.Status_COMMITTED)
+	ctx := t.Context()
+	count := c.CountStatus(ctx, t, committerpb.Status_COMMITTED)
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
-		require.Greater(ct, c.CountStatus(t, committerpb.Status_COMMITTED), count)
+		require.Greater(ct, c.CountStatus(ctx, ct, committerpb.Status_COMMITTED), count)
 	}, time.Minute, 1*time.Millisecond)
 
 	// 1. Block 0 holds the config transaction.
@@ -146,8 +147,7 @@ func TestCrashWhenNonIdle(t *testing.T) {
 	actualCountedBlocks := c.SystemConfig.LoadGenBlockLimit - 1  // block 0 is not counted in the limit
 	totalTxs := c.SystemConfig.BlockSize*actualCountedBlocks + 2 // we add 2 txs (config tx and namespace tx).
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
-		curCount := c.CountStatus(t, committerpb.Status_COMMITTED)
-		t.Logf("count: %d, expected: %d", curCount, totalTxs)
+		curCount := c.CountStatus(ctx, ct, committerpb.Status_COMMITTED)
 		require.EqualValues(ct, totalTxs, curCount)
 	}, 5*time.Minute, 1*time.Second)
 }

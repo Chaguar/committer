@@ -9,6 +9,7 @@ package testsig
 import (
 	"crypto/mldsa"
 	"crypto/x509"
+	"encoding/pem"
 	"math/big"
 	"strings"
 
@@ -53,6 +54,9 @@ func NewNsEndorserFromKey(scheme signature.Scheme, key []byte) (*NsEndorser, err
 	case signature.Eddsa:
 		e = &keyEndorser{signer: &eddsaSigner{PrivateKey: key}}
 	case signature.Mldsa:
+		if block, _ := pem.Decode(key); block != nil && block.Type == "PRIVATE KEY" {
+			key = block.Bytes
+		}
 		sk, err := x509.ParsePKCS8PrivateKey(key)
 		if err != nil {
 			return nil, errors.Wrap(err, "cannot parse ML-DSA signing key")

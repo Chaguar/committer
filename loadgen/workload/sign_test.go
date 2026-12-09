@@ -38,6 +38,8 @@ func TestNewPolicyEndorserMLDSAKeyPath(t *testing.T) {
 	require.NoError(t, err)
 
 	signingKeyPath := writeTestFile(t, dir, "key.der", signingKey)
+	pemKeyPath := writeTestFile(t, dir, "priv_sk",
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: signingKey}))
 	verificationKeyPath := writeTestFile(t, dir, "pub.der", verificationKey)
 	mldsaCertPath := writeTestFile(t, dir, "mldsa-cert.pem",
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}))
@@ -53,6 +55,10 @@ func TestNewPolicyEndorserMLDSAKeyPath(t *testing.T) {
 		{
 			name:    "ML-DSA sign certificate",
 			keyPath: &KeyPath{SigningKey: signingKeyPath, SignCertificate: mldsaCertPath},
+		},
+		{
+			name:    "PEM signing key and certificate",
+			keyPath: &KeyPath{SigningKey: pemKeyPath, SignCertificate: mldsaCertPath},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

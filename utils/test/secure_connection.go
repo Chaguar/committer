@@ -53,15 +53,8 @@ const defaultHostName = "127.0.0.1"
 // ServerModes is a list of server-side TLS modes used for testing.
 var ServerModes = []string{connection.MutualTLSMode, connection.OneSideTLSMode, connection.NoneTLSMode}
 
-// NewCredentialsFactory creates a CA that issues ECDSA TLS certificates.
-func NewCredentialsFactory(t *testing.T) *CredentialsFactory {
-	t.Helper()
-	return NewCredentialsFactoryWithAlgorithm(t, cryptogen.ECDSA)
-}
-
-// NewCredentialsFactoryWithAlgorithm uses cryptogen.ECDSA or cryptogen.MLDSA65
-// for both the CA and TLS leaf keys.
-func NewCredentialsFactoryWithAlgorithm(t *testing.T, keyAlgorithm string) *CredentialsFactory {
+// NewCredentialsFactory uses cryptogen.ECDSA or cryptogen.MLDSA65 for both the CA and TLS leaf keys.
+func NewCredentialsFactory(t *testing.T, keyAlgorithm string) *CredentialsFactory {
 	t.Helper()
 	dir := t.TempDir()
 	ca := &cryptogen.CAParams{Name: "test-tls-ca", KeyAlgorithm: keyAlgorithm}
@@ -144,7 +137,7 @@ None        | can't connect    |        can't connect        |       connect.
 func RunSecureConnectionTest(t *testing.T, starter ServerStarter) {
 	t.Helper()
 	// create server and client credentials
-	tlsMgr := NewCredentialsFactory(t)
+	tlsMgr := NewCredentialsFactory(t, cryptogen.ECDSA)
 	for _, tc := range []struct {
 		serverMode string
 		clientMode string
@@ -207,7 +200,7 @@ func CreateServerAndClientTLSConfig(t *testing.T, tlsMode string) (
 	serverTLSConfig, clientTLSConfig connection.TLSConfig,
 ) {
 	t.Helper()
-	credsFactory := NewCredentialsFactory(t)
+	credsFactory := NewCredentialsFactory(t, cryptogen.ECDSA)
 	serverTLSConfig, _ = credsFactory.CreateServerCredentials(t, tlsMode, defaultHostName)
 	clientTLSConfig, _ = credsFactory.CreateClientCredentials(t, tlsMode)
 	return serverTLSConfig, clientTLSConfig

@@ -39,7 +39,9 @@ func TestMixOfValidAndInvalidSign(t *testing.T) {
 	})
 	const thresholdNS, mspNS = "1", "2"
 	c.SystemConfig.Policy.NamespacePolicies[mspNS] = &workload.Policy{Scheme: workload.PolicySchemeMSP}
-	c.TxBuilder.TxEndorser = workload.NewTxEndorser(c.SystemConfig.Policy)
+	txBuilder, err := workload.NewTxBuilderFromPolicy(c.SystemConfig.Policy, nil)
+	require.NoError(t, err)
+	c.TxBuilder = txBuilder
 	policies := c.TxBuilder.TxEndorser.VerificationPolicies()
 	require.Equal(t, scheme, policies[thresholdNS].GetThresholdRule().GetScheme())
 	require.NotEmpty(t, policies[mspNS].GetMspRule())

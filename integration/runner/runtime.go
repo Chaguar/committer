@@ -188,7 +188,7 @@ func NewRuntime(t *testing.T, conf *Config) *CommitterRuntime {
 	default:
 		t.Fatalf("unsupported integration signature scheme %q", conf.SignatureScheme)
 	}
-	credFactory := test.NewCredentialsFactoryWithAlgorithm(t, keyAlgorithm)
+	credFactory := test.NewCredentialsFactory(t, keyAlgorithm)
 	clientTLS, _ := credFactory.CreateClientCredentials(t, conf.TLSMode)
 	ordererServiceTLS, _ := credFactory.CreateServerCredentials(t, conf.TLSMode, "127.0.0.1")
 

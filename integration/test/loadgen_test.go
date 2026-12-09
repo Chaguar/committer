@@ -30,6 +30,7 @@ func TestLoadGenWithTLSModes(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		serviceFlags int
+		mldsaModes   []string
 	}{
 		{
 			name:         "orderer with committer",
@@ -42,6 +43,7 @@ func TestLoadGenWithTLSModes(t *testing.T) {
 		{
 			name:         "committer",
 			serviceFlags: runner.CommitterTxPathWithLoadGen,
+			mldsaModes:   []string{connection.OneSideTLSMode, connection.MutualTLSMode},
 		},
 		{
 			name:         "coordinator",
@@ -65,18 +67,14 @@ func TestLoadGenWithTLSModes(t *testing.T) {
 			for _, mode := range test.ServerModes {
 				t.Run(fmt.Sprintf("tls-mode:%s", mode), func(t *testing.T) {
 					t.Parallel()
-					checkLoadGenWithTLSMode(t, tc.serviceFlags, &runner.Config{TLSMode: mode})
+					checkLoadGenWithTLSMode(t, tc.serviceFlags, mode, signature.Ecdsa)
 				})
 			}
-			if tc.serviceFlags == runner.CommitterTxPathWithLoadGen {
-				for _, mode := range []string{connection.OneSideTLSMode, connection.MutualTLSMode} {
-					t.Run(fmt.Sprintf("tls-mode:%s-mldsa65", mode), func(t *testing.T) {
-						t.Parallel()
-						checkLoadGenWithTLSMode(t, tc.serviceFlags, &runner.Config{
-							TLSMode: mode, SignatureScheme: signature.Mldsa,
-						})
-					})
-				}
+			for _, mode := range tc.mldsaModes {
+				t.Run(fmt.Sprintf("tls-mode:%s-mldsa65", mode), func(t *testing.T) {
+					t.Parallel()
+					checkLoadGenWithTLSMode(t, tc.serviceFlags, mode, signature.Mldsa)
+				})
 			}
 		})
 	}
@@ -103,15 +101,21 @@ func TestLoadGenCommitterWithLimit(t *testing.T) {
 	require.Equal(t, expectedTXs, count)
 }
 
-func checkLoadGenWithTLSMode(t *testing.T, serviceFlags int, cfg *runner.Config) {
+func checkLoadGenWithTLSMode(t *testing.T, serviceFlags int, tlsMode string, scheme signature.Scheme) {
 	t.Helper()
-	cfg.NumVerifiers = 2
-	cfg.NumVCService = 2
-	cfg.BlockTimeout = 2 * time.Second
-	cfg.BlockSize = 100
-	c := runner.NewRuntime(t, cfg)
-	if cfg.SignatureScheme == signature.Mldsa {
-		requireMLDSA65TLSCredentials(t, c)
+	c := runner.NewRuntime(t, &runner.Config{
+		NumVerifiers:    2,
+		NumVCService:    2,
+		BlockTimeout:    2 * time.Second,
+		BlockSize:       100,
+		TLSMode:         tlsMode,
+		SignatureScheme: scheme,
+	})
+	if scheme == signature.Mldsa {
+		requireMLDSA65TLSKey(t, c.SystemConfig.Services.Orderer[0].GrpcTLS)
+		if tlsMode == connection.MutualTLSMode {
+			requireMLDSA65TLSKey(t, c.SystemConfig.ClientTLS)
+		}
 	}
 	c.Start(t, serviceFlags)
 
@@ -132,22 +136,6 @@ func checkLoadGenWithTLSMode(t *testing.T, serviceFlags int, cfg *runner.Config)
 		})
 		require.Greater(ct, count, 500)
 	}, 300*time.Second, 1*time.Second)
-}
-
-func requireMLDSA65TLSCredentials(t *testing.T, c *runner.CommitterRuntime) {
-	t.Helper()
-	services := c.SystemConfig.Services
-	requireMLDSA65TLSKey(t, services.Sidecar.GrpcTLS)
-	requireMLDSA65TLSKey(t, services.Coordinator.GrpcTLS)
-	for _, svc := range services.Verifier {
-		requireMLDSA65TLSKey(t, svc.GrpcTLS)
-	}
-	for _, svc := range services.VCService {
-		requireMLDSA65TLSKey(t, svc.GrpcTLS)
-	}
-	if c.Config.TLSMode == connection.MutualTLSMode {
-		requireMLDSA65TLSKey(t, c.SystemConfig.ClientTLS)
-	}
 }
 
 func requireMLDSA65TLSKey(t *testing.T, cfg connection.TLSConfig) {

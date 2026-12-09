@@ -7,7 +7,6 @@ SPDX-License-Identifier: Apache-2.0
 package signature
 
 import (
-	"crypto/ed25519"
 	"crypto/sha256"
 	"strings"
 
@@ -103,10 +102,11 @@ func NewNsVerifierFromKey(scheme Scheme, key []byte) (*NsVerifier, error) {
 		dv, err = newBLSVerifier(key)
 		v = &keyVerifier{digestVerifier: dv}
 	case Eddsa:
-		if len(key) != ed25519.PublicKeySize {
-			return nil, errors.Newf("invalid EdDSA public key length: got %d, want %d", len(key), ed25519.PublicKeySize)
+		dv, err = newEdDSAVerifier(key)
+		if err != nil {
+			return nil, err
 		}
-		v = &keyVerifier{digestVerifier: &edDSAVerifier{PublicKey: key}}
+		v = &keyVerifier{digestVerifier: dv}
 	case Mldsa:
 		v, err = newMLDSAVerifier(key)
 	default:

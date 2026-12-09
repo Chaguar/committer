@@ -187,10 +187,17 @@ func TestCreateSnapshotDatabaseInvalidatesConnectionCache(t *testing.T) {
 		"SELECT datallowconn FROM pg_database WHERE datname = $1", name).Scan(&allowsConnections))
 	require.True(t, allowsConnections)
 
+	// Confirm the refusal is still cached so Step 4 exercises invalidation.
+	pool, err := statedb.NewPool(ctx, &cloneConfig)
+	if pool != nil {
+		pool.Close()
+	}
+	require.ErrorContains(t, err, "not currently accepting connections")
+
 	// Step 4: Reusing a COMPLETE clone must invalidate the stale flag before returning success.
 	t.Log("Step 4: Reuse the clone and verify it accepts connections")
 	require.NoError(t, env.DB.createSnapshotDatabase(ctx, name))
-	pool, err := statedb.NewPool(ctx, &cloneConfig)
+	pool, err = statedb.NewPool(ctx, &cloneConfig)
 	require.NoError(t, err)
 	pool.Close()
 }

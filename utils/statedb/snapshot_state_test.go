@@ -382,7 +382,7 @@ func newSnapshotStateTestEnv(t *testing.T) *snapshotStateTestEnv {
 	config := &statedb.Config{
 		Endpoints:      conn.Endpoints,
 		Username:       conn.User,
-		Password:       conn.Password,
+		Password:       statedb.Secret(conn.Password),
 		Database:       conn.Database,
 		MaxConnections: 10,
 		MinConnections: 1,

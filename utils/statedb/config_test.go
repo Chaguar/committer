@@ -8,6 +8,7 @@ package statedb
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -49,7 +50,7 @@ func TestDatasourceName(t *testing.T) {
 }
 
 //nolint:gosec //hardcoded credentials are fine for testing
-func TestConfigMarshalJSONRedactsPassword(t *testing.T) {
+func TestSecretRedaction(t *testing.T) {
 	t.Parallel()
 	c := &Config{
 		Endpoints: []*connection.Endpoint{{Host: "localhost", Port: 5433}},
@@ -57,18 +58,35 @@ func TestConfigMarshalJSONRedactsPassword(t *testing.T) {
 		Password:  "yugabyte_pass",
 		Database:  "yugabyte_db",
 	}
-
-	for _, v := range []any{c, *c, struct{ DB *Config }{DB: c}} {
+	jsonOf := func(v any) string {
 		out, err := json.Marshal(v)
 		require.NoError(t, err)
-		require.NotContains(t, string(out), "yugabyte_pass")
-		require.Contains(t, string(out), redactedPassword)
-		require.Contains(t, string(out), "yugabyte_user")
+		return string(out)
 	}
-	// Marshaling must not mutate the original config.
-	require.Equal(t, "yugabyte_pass", c.Password)
 
-	out, err := json.Marshal(&Config{})
+	for _, tc := range []struct {
+		name string
+		out  string
+	}{
+		{name: "json pointer", out: jsonOf(c)},
+		{name: "json value", out: jsonOf(*c)},
+		{name: "json nested", out: jsonOf(struct{ DB *Config }{DB: c})},
+		{name: "fmt v", out: fmt.Sprintf("%v", *c)},
+		{name: "fmt +v", out: fmt.Sprintf("%+v", *c)},
+		{name: "fmt #v", out: fmt.Sprintf("%#v", *c)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.NotContains(t, tc.out, "yugabyte_pass")
+			require.Contains(t, tc.out, "[REDACTED]")
+		})
+	}
+
+	// Redaction must not affect the value used to connect.
+	dsn, err := c.DataSourceName()
 	require.NoError(t, err)
-	require.NotContains(t, string(out), redactedPassword)
+	require.Contains(t, dsn, "yugabyte_pass")
+
+	require.Empty(t, Secret("").String())
+	require.JSONEq(t, `""`, jsonOf(Secret("")))
 }

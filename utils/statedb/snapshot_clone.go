@@ -135,7 +135,7 @@ func deleteSnapshotClone(
 func AdminExec(ctx context.Context, config *Config, sql string) error {
 	dsn, err := DataSourceName(DataSourceNameParams{
 		Username:        config.Username,
-		Password:        config.Password,
+		Password:        string(config.Password),
 		Database:        maintenanceDBName,
 		EndpointsString: config.EndpointsString(),
 		LoadBalance:     config.LoadBalance,

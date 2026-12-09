@@ -323,9 +323,10 @@ matters when a computed digest differs from other organizations' digests and can
 A snapshot abort does not compare hashes, so it never sends `HOLD` or `HALT`. An abort for a missing
 snapshot is rejected rather than stopping the committer. See [checkpoint.go](/service/vc/checkpoint.go).
 
-A snapshot abort is **not** a submission barrier. It follows ordinary checkpoint batching, creates
-no clone, and does not change the latest-snapshot pointer. Only `_snapshot` requests create clones
-and add new snapshot records.
+A snapshot abort is not a snapshot submission barrier. Like other `_checkpoint` transactions, it
+[waits behind an unresolved digest for the same key](sidecar.md#checkpoint-feedback-gate). It creates
+no clone and does not change the latest-snapshot pointer. Only `_snapshot` requests create clones and
+add new snapshot records.
 
 **f. Enqueueing for Commit:** The `validatedTransactions` object is enqueued into the `validatedTxs` channel for the Committer task.
 

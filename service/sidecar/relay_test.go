@@ -10,6 +10,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Chaguar/common/api/applicationpb"
@@ -355,6 +356,174 @@ func TestRelayDrainWaitsForRejectedTxs(t *testing.T) {
 	statusBatch <- &servicepb.TxStatusBatch{TxResult: servicepb.NewTxResults(accepted)}
 	require.NoError(t, r.drain(t.Context()))
 	require.Equal(t, int64(100), r.waitingTxsSlots.Load(t))
+}
+
+func TestRelayCheckpointSuccessorWaitsForFinalStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		sameBlock bool
+		successor []byte
+		hold      bool
+	}{
+		{
+			name: "same block abort after HOLD", sameBlock: true,
+			successor: []byte(servicepb.CheckpointAbortValue), hold: true,
+		},
+		{name: "same block digest after final rejection", sameBlock: true, successor: make([]byte, 32)},
+		{name: "cross block abort after final rejection", successor: []byte(servicepb.CheckpointAbortValue)},
+		{name: "cross block digest after HOLD", successor: make([]byte, 32), hold: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				txb := &workload.TxBuilder{ChannelID: testChannelID}
+				digest := makeCheckpointTxForTest(txb, 42, make([]byte, 32))
+				otherKey := makeCheckpointTxForTest(txb, 41, []byte(servicepb.CheckpointAbortValue))
+				successor := makeCheckpointTxForTest(txb, 42, tc.successor)
+				incoming := make(chan *common.Block, 2)
+				if tc.sameBlock {
+					incoming <- workload.MapToOrdererBlock(43, []*servicepb.LoadGenTx{digest, otherKey, successor})
+				} else {
+					incoming <- workload.MapToOrdererBlock(43, []*servicepb.LoadGenTx{digest, otherKey})
+					incoming <- workload.MapToOrdererBlock(44, []*servicepb.LoadGenTx{successor})
+				}
+
+				r := newRelay(time.Second, testCheckpointHoldRetryInterval, TxParsingConfig{},
+					newPerformanceMetrics(newQueues(10)))
+				r.incomingBlockToBeCommitted = incoming
+				r.waitingTxsSlots = utils.NewSlots(10)
+				r.inFlightBlocks.reset(43)
+				mapped := make(chan *blockMappingResult, 2)
+				statuses := make(chan *servicepb.TxStatusBatch, 1)
+				ctx, cancel := context.WithCancel(t.Context())
+				g, ctx := errgroup.WithContext(ctx)
+				defer func() {
+					cancel()
+					_ = g.Wait()
+				}()
+				g.Go(func() error { return r.preProcessBlock(ctx, mapped) })
+				g.Go(func() error { return r.processStatusBatch(ctx, statuses) })
+
+				// Step 1: Only the same-key successor needs to wait.
+				t.Log("Step 1: Digest and unrelated key queue without waiting; successor stays unsent")
+				synctest.Wait()
+				require.Len(t, mapped, 1, "later block must not queue yet")
+				first := <-mapped
+				require.Len(t, first.block.Txs, 2, "same-block successor must not queue yet")
+				ref := first.block.Txs[0].Ref
+				require.Equal(t, digest.Id, ref.TxId)
+				require.Equal(t, otherKey.Id, first.block.Txs[1].Ref.TxId)
+				_, err := r.inFlightBlocks.register(first.blockNumber, first.withStatus)
+				require.NoError(t, err)
+
+				if tc.hold {
+					// Step 2: HOLD ends the attempt, not the digest’s ordering dependency.
+					t.Log("Step 2: HOLD cancels the session without queueing the successor")
+					statuses <- &servicepb.TxStatusBatch{CheckpointFeedback: &servicepb.CheckpointFeedback{
+						Signal: servicepb.CheckpointFeedback_HOLD, Ref: ref, SnapshotBlockNumber: 42,
+					}}
+					require.ErrorIs(t, g.Wait(), retry.ErrBackOff)
+					require.Empty(t, mapped)
+					return
+				}
+
+				// Step 2: Only the earlier digest needs a final status to unblock its successor.
+				t.Log("Step 2: Final rejection unlocks the successor without waiting for the other key")
+				statuses <- &servicepb.TxStatusBatch{TxResult: servicepb.NewTxResults([]*committerpb.TxStatus{
+					committerpb.NewTxStatusFromRef(ref, committerpb.Status_REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT),
+				})}
+				synctest.Wait()
+				require.Len(t, mapped, 1)
+				tail := <-mapped
+				require.Len(t, tail.block.Txs, 1)
+				require.Equal(t, successor.Id, tail.block.Txs[0].Ref.TxId)
+				if tc.sameBlock {
+					require.Same(t, first.withStatus, tail.withStatus)
+				}
+				cancel()
+				require.ErrorIs(t, g.Wait(), context.Canceled)
+			})
+		})
+	}
+}
+
+func TestRelayHeldCheckpointBlocksBarrier(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		config bool
+	}{
+		{name: "snapshot"},
+		{name: "config", config: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			txb := &workload.TxBuilder{ChannelID: testChannelID}
+			digestBlock := workload.MapToOrdererBlock(43, []*servicepb.LoadGenTx{
+				makeCheckpointTxForTest(txb, 42, make([]byte, 32)),
+			})
+			barrierBlock := workload.MapToOrdererBlock(44, []*servicepb.LoadGenTx{makeSnapshotLoadGenTxForTest(txb)})
+			if tc.config {
+				barrierBlock = configBlockForTest(configTxForTest(t, configTxParts{outerTxID: "barrier-config"}))
+				barrierBlock.Header.Number = 44
+			}
+			var dedup txIDDedup
+			digest, err := mapBlock(digestBlock, &dedup, TxParsingConfig{})
+			require.NoError(t, err)
+			barrier, err := mapBlock(barrierBlock, &dedup, TxParsingConfig{})
+			require.NoError(t, err)
+
+			synctest.Test(t, func(t *testing.T) {
+				r := newStatusTestRelay(t, 1, digest)
+				// Capture an incorrectly submitted barrier without blocking the relay on output.
+				mapped := make(chan *blockMappingResult, 1)
+				configs := make(chan *common.Block, 1)
+				r.outgoingConfigBlocks = configs
+				statuses := make(chan *servicepb.TxStatusBatch, 1)
+				ctx, cancel := context.WithCancel(t.Context())
+				g, ctx := errgroup.WithContext(ctx)
+				stop := context.AfterFunc(ctx, r.waitingTxsSlots.Broadcast)
+				defer func() {
+					cancel()
+					_ = g.Wait()
+					stop()
+				}()
+				queue := channel.NewWriter(ctx, mapped)
+
+				// Step 1: The digest occupies the sole slot, so the following barrier must drain it.
+				t.Log("Step 1: Submit digest, then wait at the barrier")
+				require.NoError(t, r.submitBlockTransactions(ctx, queue, digest))
+				require.Len(t, mapped, 1)
+				first := <-mapped
+				g.Go(func() error { return r.submitMappedBlock(ctx, queue, barrierBlock, barrier) })
+				g.Go(func() error { return r.processStatusBatch(ctx, statuses) })
+				synctest.Wait()
+				require.Equal(t, int64(0), r.waitingTxsSlots.Load(t))
+				require.Empty(t, mapped)
+				require.Empty(t, configs)
+
+				// Step 2: HOLD frees the slot without resolving the digest; neither barrier may escape.
+				t.Log("Step 2: HOLD releases the slot but keeps the barrier blocked")
+				require.True(t, channel.NewWriter(ctx, statuses).Write(&servicepb.TxStatusBatch{
+					CheckpointFeedback: &servicepb.CheckpointFeedback{
+						Signal: servicepb.CheckpointFeedback_HOLD, Ref: first.block.Txs[0].Ref, SnapshotBlockNumber: 42,
+					},
+				}))
+				synctest.Wait()
+				require.True(t, r.checkpointHeld.Load())
+				require.Empty(t, mapped, "HOLD must not submit the barrier")
+				require.Empty(t, configs, "HOLD must not forward the config")
+				require.Equal(t, int64(1), r.waitingTxsSlots.Load(t))
+
+				// Step 3: Retry cancels the barrier wait instead of submitting it in the old session.
+				t.Log("Step 3: Retry ends the session with the barrier unsent")
+				require.ErrorIs(t, g.Wait(), retry.ErrBackOff)
+				require.Empty(t, mapped)
+				require.Empty(t, configs)
+			})
+		})
+	}
 }
 
 func TestRelayCheckpointFeedbackReleasesOnlyTrackedSlot(t *testing.T) {
@@ -1016,6 +1185,16 @@ func TestRelayWithoutCheckpointFeedbackKeepsRunning(t *testing.T) {
 	require.NoError(t, relayService.processCheckpointFeedback(t.Context(),
 		&servicepb.CheckpointFeedback{Signal: servicepb.CheckpointFeedback_SIGNAL_UNSPECIFIED}))
 	test.RequireIntMetricValue(t, int(checkpointGateRunning), relayService.metrics.checkpointFeedbackState)
+}
+
+func makeCheckpointTxForTest(txb *workload.TxBuilder, block uint64, value []byte) *servicepb.LoadGenTx {
+	return txb.MakeTx(&applicationpb.Tx{
+		Namespaces: []*applicationpb.TxNamespace{{
+			NsId:       committerpb.CheckpointNamespaceID,
+			ReadWrites: []*applicationpb.ReadWrite{{Key: servicepb.CheckpointKey(block), Value: value}},
+		}},
+		Endorsements: dummyEndorsements(1),
+	})
 }
 
 // createMixedBlockForTest creates a block of two accepted transactions, each followed by one the

@@ -412,7 +412,8 @@ instead. An abort-valued checkpoint emits no HOLD/HALT: it attests to no digest 
 or rejected through transaction statuses. A digest checkpoint for an aborted snapshot is rejected,
 never held indefinitely. See [validator-committer.md](validator-committer.md), Task 2 step **e**.
 
-The sidecar handles feedback in `processCheckpointFeedback`:
+The sidecar acts on feedback only when its block number, transaction position, and transaction ID match a transaction
+tracked by the current relay session. Otherwise it ignores the feedback and still processes ordinary results in the batch.
 
 | Signal | Meaning | Sidecar action |
 |--------|---------|----------------|
@@ -432,8 +433,9 @@ There is no retry limit for `HOLD`. A slow hasher must not cause the sidecar to 
 permanently. Operators can monitor repeated holds with the [checkpoint metrics](metrics_reference.md#sidecar-metrics).
 
 **Coordinator handling.** A held or halted checkpoint has no transaction status. The coordinator forwards its feedback
-even if the batch contains no statuses. It also releases the checkpoint's dependency-graph node so a retry does not
-wait on the old node. See [coordinator.md](coordinator.md#step-5-status-aggregation-and-feedback-loop).
+only if the responding VC worker still tracks that checkpoint, even if the batch contains no statuses. It also releases
+the checkpoint's dependency-graph node so a retry does not wait on the old node.
+See [coordinator.md](coordinator.md#step-5-status-aggregation-and-feedback-loop).
 
 **Monitoring.** The `sidecar_relay_checkpoint_feedback_state` gauge stays at `1` across hold retries. It returns to `0` when a status batch arrives without feedback, not
 when the wait ends. A `HALT` stops processing, so the gauge stays at `2` for the rest of the process.

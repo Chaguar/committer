@@ -262,6 +262,9 @@ func (vc *validatorCommitter) receiveStatusAndForwardToOutput(
 		// Release its node here so a retry does not wait on the old node forever.
 		if node := vc.checkpointNodeToRelease(txsStatus.CheckpointFeedback); node != nil {
 			txsNode = append(txsNode, node)
+		} else {
+			// Untracked feedback must not count as another completion or reach the sidecar.
+			txsStatus.CheckpointFeedback = nil
 		}
 
 		// Forward feedback even without statuses so the sidecar can retry or stop.

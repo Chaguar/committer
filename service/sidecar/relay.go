@@ -353,12 +353,11 @@ func (r *relay) processStatusBatch(
 		}
 
 		// Handle feedback separately because a held or halted checkpoint has no status.
-		if tStatus.CheckpointFeedback != nil {
-			r.releaseCheckpointSlot(tStatus.CheckpointFeedback)
-			if err := r.processCheckpointFeedback(ctx, tStatus.CheckpointFeedback); err != nil {
+		if feedback := tStatus.CheckpointFeedback; feedback != nil && r.releaseTrackedCheckpointSlot(feedback) {
+			if err := r.processCheckpointFeedback(ctx, feedback); err != nil {
 				return err
 			}
-		} else if r.checkpointHeld.CompareAndSwap(true, false) {
+		} else if feedback == nil && r.checkpointHeld.CompareAndSwap(true, false) {
 			// Reset the gauge when a batch arrives without feedback, not when the wait ends.
 			// HALT stops this loop, so a halted gauge is never reset here.
 			promutil.SetGauge(r.metrics.checkpointFeedbackState, int(checkpointGateRunning))
@@ -418,24 +417,23 @@ func (r *relay) processStatusBatch(
 	}
 }
 
-// releaseCheckpointSlot releases the slot of a held or halted checkpoint, which returns feedback
-// instead of a status. The session restart that follows would reset the slots anyway, but the
-// relay must not rely on that to keep its count right. Like a status, the feedback releases a
-// slot only if it refers to a transaction the relay still tracks.
-func (r *relay) releaseCheckpointSlot(feedback *servicepb.CheckpointFeedback) {
+// releaseTrackedCheckpointSlot releases a slot only for feedback matching a tracked checkpoint.
+// HOLD and HALT return no status, so the relay must release the slot before changing intake state.
+func (r *relay) releaseTrackedCheckpointSlot(feedback *servicepb.CheckpointFeedback) bool {
 	if feedback.Signal == servicepb.CheckpointFeedback_SIGNAL_UNSPECIFIED {
-		return
+		return false
 	}
 	ref := feedback.GetRef()
 	if ref == nil {
-		return
+		return false
 	}
 	blkWithStatus := r.inFlightBlocks.get(ref.BlockNum)
 	if blkWithStatus == nil || !blkWithStatus.holds(ref) {
-		return
+		return false
 	}
 	r.waitingTxsSlots.Release(1)
 	promutil.AddToGauge(r.metrics.waitingTransactionsQueueSize, -1)
+	return true
 }
 
 // processCheckpointFeedback pauses or stops the sidecar based on checkpoint feedback.

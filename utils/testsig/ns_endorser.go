@@ -54,7 +54,10 @@ func NewNsEndorserFromKey(scheme signature.Scheme, key []byte) (*NsEndorser, err
 	case signature.Eddsa:
 		e = &keyEndorser{signer: &eddsaSigner{PrivateKey: key}}
 	case signature.Mldsa:
-		if block, _ := pem.Decode(key); block != nil && block.Type == "PRIVATE KEY" {
+		if block, _ := pem.Decode(key); block != nil {
+			if block.Type != "PRIVATE KEY" {
+				return nil, errors.Newf("unsupported ML-DSA signing key PEM block type: %s", block.Type)
+			}
 			key = block.Bytes
 		}
 		sk, err := x509.ParsePKCS8PrivateKey(key)

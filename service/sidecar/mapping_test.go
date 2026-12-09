@@ -536,22 +536,36 @@ func TestSystemNamespaceFormValidation(t *testing.T) {
 	}
 }
 
-func TestCheckMetaNamespaceMLDSAThreshold(t *testing.T) {
+func TestCheckMetaNamespaceThresholdKey(t *testing.T) {
 	t.Parallel()
 	_, der := testsig.NewKeyPair(signature.Mldsa)
+	_, ed25519Key := testsig.NewKeyPair(signature.Eddsa)
 
 	for _, tc := range []struct {
 		name           string
+		scheme         signature.Scheme
 		key            []byte
 		expectedStatus committerpb.Status
 	}{
-		{"valid SPKI", der, statusNotYetValidated},
-		{"truncated SPKI", der[:len(der)-1], committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID},
+		{"valid ML-DSA SPKI", signature.Mldsa, der, statusNotYetValidated},
+		{
+			"truncated ML-DSA SPKI", signature.Mldsa, der[:len(der)-1],
+			committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID,
+		},
+		{"valid EdDSA key", signature.Eddsa, ed25519Key, statusNotYetValidated},
+		{
+			"short EdDSA key", signature.Eddsa, ed25519Key[:len(ed25519Key)-1],
+			committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID,
+		},
+		{
+			"long EdDSA key", signature.Eddsa, append(slices.Clone(ed25519Key), 0),
+			committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pol := &applicationpb.NamespacePolicy{Rule: &applicationpb.NamespacePolicy_ThresholdRule{
-				ThresholdRule: &applicationpb.ThresholdRule{Scheme: signature.Mldsa, PublicKey: tc.key},
+				ThresholdRule: &applicationpb.ThresholdRule{Scheme: tc.scheme, PublicKey: tc.key},
 			}}
 			ns := &applicationpb.TxNamespace{
 				NsId:       committerpb.MetaNamespaceID,

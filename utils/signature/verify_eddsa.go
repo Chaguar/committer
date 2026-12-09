@@ -8,7 +8,8 @@ package signature
 
 import (
 	"crypto/ed25519"
-	"errors"
+
+	"github.com/cockroachdb/errors"
 )
 
 // edDSAVerifier verifies using the EdDSA scheme.
@@ -18,6 +19,14 @@ type edDSAVerifier struct {
 
 var defaultOptions = ed25519.Options{
 	Context: "Example_ed25519ctx",
+}
+
+func newEdDSAVerifier(key []byte) (*edDSAVerifier, error) {
+	// ed25519.VerifyWithOptions panics if the public key has the wrong length.
+	if len(key) != ed25519.PublicKeySize {
+		return nil, errors.Newf("invalid EdDSA public key length: got %d, want %d", len(key), ed25519.PublicKeySize)
+	}
+	return &edDSAVerifier{PublicKey: key}, nil
 }
 
 // verifyDigest verifies a digest given a signature.

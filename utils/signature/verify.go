@@ -102,7 +102,11 @@ func NewNsVerifierFromKey(scheme Scheme, key []byte) (*NsVerifier, error) {
 		dv, err = newBLSVerifier(key)
 		v = &keyVerifier{digestVerifier: dv}
 	case Eddsa:
-		v = &keyVerifier{digestVerifier: &edDSAVerifier{PublicKey: key}}
+		dv, err = newEdDSAVerifier(key)
+		if err != nil {
+			return nil, err
+		}
+		v = &keyVerifier{digestVerifier: dv}
 	case Mldsa:
 		v, err = newMLDSAVerifier(key)
 	default:

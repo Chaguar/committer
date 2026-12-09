@@ -142,6 +142,25 @@ func TestBlsVerifierErrors(t *testing.T) {
 	}
 }
 
+func TestEdDSAVerifierErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{name: "short key", size: ed25519.PublicKeySize - 1},
+		{name: "long key", size: ed25519.PublicKeySize + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			verifier, err := signature.NewNsVerifierFromKey(signature.Eddsa, make([]byte, tc.size))
+			require.ErrorContains(t, err, "invalid EdDSA public key length")
+			require.Nil(t, verifier)
+		})
+	}
+}
+
 func TestVerifyNsErrors(t *testing.T) {
 	t.Parallel()
 

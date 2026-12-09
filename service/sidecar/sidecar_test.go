@@ -19,6 +19,7 @@ import (
 	"github.com/Chaguar/common/api/committerpb"
 	"github.com/Chaguar/common/common/ledger/blkstorage"
 	"github.com/Chaguar/common/protoutil"
+	"github.com/Chaguar/common/utils/retry"
 	"github.com/Chaguar/common/utils/testcrypto"
 	"github.com/cockroachdb/errors"
 	"github.com/google/uuid"
@@ -538,6 +539,25 @@ func TestSidecarRecoveryAfterCoordinatorFailure(t *testing.T) {
 	)
 
 	env.requireBlockWithTXs(ctx, t, 11, txs)
+}
+
+func TestSidecarExhaustsRetryBudgetWhenCoordinatorIsUnavailable(t *testing.T) {
+	t.Parallel()
+	env := newSidecarTestEnvWithTLS(t, sidecarTestConfig{})
+	env.coordinatorServer.ServersStop[0]()
+	require.True(t, test.CheckServerStopped(t, env.getCoordinatorLabel(t)))
+	env.sidecar.config.Committer.Retry = &retry.Profile{
+		InitialInterval: 10 * time.Millisecond,
+		MaxInterval:     10 * time.Millisecond,
+		MaxElapsedTime:  new(100 * time.Millisecond),
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := env.sidecar.Run(ctx)
+	require.ErrorIs(t, err, retry.ErrBackOff)
+	require.ErrorContains(t, err, "failed to check pending transaction processing from coordinator")
+	require.NoError(t, ctx.Err(), "connection budget must expire before the service context")
 }
 
 func TestSidecarStartWithoutCoordinator(t *testing.T) {

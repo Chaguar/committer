@@ -47,10 +47,8 @@ func TestTxCountWithVersionsAndFeedback(t *testing.T) {
 	require.EqualValues(t, 3, txCount(batch))
 	q := newTxStatusQueue(1)
 	require.True(t, q.write(t.Context(), batch))
-	require.EqualValues(t, 3, q.readyCount())
-	_, ok := q.read(t.Context())
-	require.True(t, ok)
-	require.Zero(t, q.readyCount())
+	require.EqualValues(t, 3, q.drain())
+	require.Zero(t, q.len())
 }
 
 func TestValidatorCommitterFiltersWholeResults(t *testing.T) {
@@ -110,7 +108,6 @@ func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T
 	feedback := &servicepb.CheckpointFeedback{Signal: servicepb.CheckpointFeedback_HOLD, Ref: cp.VCTx.Ref}
 	receive(oldVC, &servicepb.TxStatusBatch{CheckpointFeedback: feedback})
 	require.Zero(t, statuses.len())
-	require.Zero(t, statuses.readyCount())
 	require.Empty(t, nodes)
 
 	// Step 2: Keep the old VC's ordinary result while dropping its stale feedback.
@@ -121,7 +118,7 @@ func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T
 		Status: committerpb.NewTxStatusFromRef(ordinary.VCTx.Ref, committerpb.Status_COMMITTED),
 	}
 	receive(oldVC, &servicepb.TxStatusBatch{TxResult: []*servicepb.TxResult{result}, CheckpointFeedback: feedback})
-	require.EqualValues(t, 1, statuses.readyCount())
+	require.Equal(t, 1, statuses.len())
 	batch, ok := statuses.read(ctx)
 	require.True(t, ok)
 	require.Nil(t, batch.CheckpointFeedback)
@@ -134,7 +131,7 @@ func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T
 	t.Log("Step 3: Forward feedback from the current VC once and drop the duplicate")
 	receive(currentVC, &servicepb.TxStatusBatch{CheckpointFeedback: feedback})
 	receive(currentVC, &servicepb.TxStatusBatch{CheckpointFeedback: feedback})
-	require.EqualValues(t, 1, statuses.readyCount())
+	require.Equal(t, 1, statuses.len())
 	batch, ok = statuses.read(ctx)
 	require.True(t, ok)
 	test.RequireProtoEqual(t, feedback, batch.CheckpointFeedback)
@@ -142,7 +139,6 @@ func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T
 	require.Len(t, nodes, 1)
 	require.Equal(t, dependencygraph.TxNodeBatch{cp}, <-nodes)
 	require.Zero(t, statuses.len())
-	require.Zero(t, statuses.readyCount())
 }
 
 func TestPendingResultForwardedBeforeDependencyRelease(t *testing.T) {

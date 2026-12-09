@@ -278,46 +278,32 @@ func (c *Service) GetTransactionsStatus(
 	return c.validatorCommitterAPI.getTransactionsStatus(ctx, q)
 }
 
-// NoPendingTransactionProcessing returns true when all previously submitted
-// transactions have been processed (validated and committed by the VC) and the
-// sidecar can safely reconnect. It is polled by the sidecar's
-// waitForIdleCoordinator during recovery, while no stream is active.
+// NoPendingTransactionProcessing reports whether all admitted work has produced
+// a result and none of those results remain queued for the next stream. It is
+// polled by the sidecar's waitForIdleCoordinator during recovery, while no
+// stream is active.
 //
 // Draining the status queue here is what breaks the deadlock described in
 // issue #616. The status queue (vcServiceToCoordinatorTxStatus) is filled by the
-// VC on the coordinator's lifetime context, but drained only by sendTxStatus,
+// VC on the coordinator's lifetime context, but normally drained by sendTxStatus,
 // which lives and dies with the sidecar stream. While the stream is inactive,
-// nothing drains the queue, yet the VC keeps forwarding statuses for the
-// in-flight transactions. Once the queue fills, the VC writers block on it. If
-// the number of in-flight transactions exceeds the queue capacity, readyCount
-// plateaus below numTxsInProgress and can never catch up, so the equality below
-// would never hold. The result is a circular wait: the sidecar cannot start a
-// new stream (and thus resume draining) until this call reports idle, but this
-// call cannot report idle until the VC — which is blocked on the full queue —
-// finishes. By draining the queue on every call we free space for the blocked
-// VC writers, let them finish producing, and let numTxsInProgress settle.
+// nothing drains the queue between polls, yet the VC keeps forwarding results for
+// the in-flight transactions. Once the queue fills, the VC writers block on it.
+// The result is a circular wait: the sidecar cannot start a new stream (and thus
+// resume draining) until this call reports idle, but this call cannot report idle
+// until the VC — which is blocked on the full queue — finishes. By draining the
+// queue on every call we free space for the blocked VC writers, let them finish
+// producing, and let numTxsInProgress settle.
 //
 // Discarding the drained statuses is safe: the VC produces a status only after
-// the transaction is durably committed to the state DB, and the sidecar always
-// recovers statuses from the DB (via GetTransactionsStatus), never from this
-// queue. So while the stream is inactive these queued statuses have no consumer
-// and can be dropped.
+// the transaction is durably committed to the state DB, and the sidecar recovers
+// statuses from the DB (via GetTransactionsStatus), never from this queue. It
+// replays unfinished blocks, including work not admitted before disconnect.
 //
-// Accounting/invariants:
-//   - numTxsInProgress is a superset of readyCount: every status counted in
-//     readyCount was previously counted in numTxsInProgress at block receipt, and
-//     numTxsInProgress is decremented only when a status leaves the queue (by
-//     sendTxStatus or by the drain below, both of which decrement readyCount by
-//     the same amount). Draining therefore preserves numTxsInProgress >=
-//     readyCount >= 0, so the result is never negative.
-//   - Holding streamActive makes this mutually exclusive with the queue's only
-//     other reader, sendTxStatus (which runs under BlockProcessing's lock), and
-//     with receiveAndProcessBlock. VC writers may still run concurrently; that is
-//     safe because count is atomic and channels support concurrent send/receive.
-//   - After draining, readyCount is ~0, so the equality reduces to
-//     numTxsInProgress == 0, i.e. every submitted transaction has produced (and
-//     we have consumed) its status. When that holds the queue is empty, so a
-//     reconnecting stream starts clean with no stale statuses.
+// Admitted work stays in numTxsInProgress until its result leaves the queue,
+// either through sendTxStatus or by the drain below. Holding streamActive makes
+// the drain mutually exclusive with sendTxStatus (the queue's only other
+// reader) and receiveAndProcessBlock. VC writers may still run concurrently.
 func (c *Service) NoPendingTransactionProcessing(
 	context.Context,
 	*emptypb.Empty,
@@ -327,11 +313,10 @@ func (c *Service) NoPendingTransactionProcessing(
 	}
 	defer c.streamActive.Unlock()
 
-	c.numTxsInProgress.Add(-c.queues.vcServiceToCoordinatorTxStatus.drain())
-
-	return wrapperspb.Bool(
-		c.numTxsInProgress.Load() == c.queues.vcServiceToCoordinatorTxStatus.readyCount(),
-	), nil
+	// VC writers can enqueue after drain returns. Those results still count as
+	// in progress until another poll drains them.
+	remaining := c.numTxsInProgress.Add(-c.queues.vcServiceToCoordinatorTxStatus.drain())
+	return wrapperspb.Bool(remaining == 0), nil
 }
 
 // BlockProcessing receives a stream of blocks from the client and processes them.
@@ -388,31 +373,38 @@ func (c *Service) receiveAndProcessBlock(
 		}
 		logger.Debugf("Coordinator received a batch with %d TXs", len(blk.Txs))
 
-		// NOTE: Block processing is decoupled from the stream's lifecycle.
-		// Even if the stream terminates unexpectedly, any received blocks will
-		// still be forwarded to downstream components for complete processing.
-
 		promutil.AddToCounter(c.metrics.transactionReceivedTotal, len(blk.Txs)+len(blk.Rejected))
-		c.numTxsInProgress.Add(int32(len(blk.Txs) + len(blk.Rejected))) //nolint:gosec
 
-		if len(blk.Txs) > 0 {
-			chunkSizeForDepGraph := min(c.config.DependencyGraph.WaitingTxsLimit, c.config.DependencyGraph.ChunkSize)
-			for i := 0; i < len(blk.Txs); i += chunkSizeForDepGraph {
-				end := min(i+chunkSizeForDepGraph, len(blk.Txs))
-				txsBatchForDependencyGraph.Write(&dependencygraph.TransactionBatch{
-					ID:  c.txBatchIDToDepGraph,
-					Txs: blk.Txs[i:end],
-				})
-				c.txBatchIDToDepGraph++
+		// Reserve before enqueueing so a fast downstream status cannot arrive first.
+		// Only enqueued work survives stream cancellation; the sidecar can replay the rest.
+		chunkSizeForDepGraph := min(c.config.DependencyGraph.WaitingTxsLimit, c.config.DependencyGraph.ChunkSize)
+		for i := 0; i < len(blk.Txs); i += chunkSizeForDepGraph {
+			end := min(i+chunkSizeForDepGraph, len(blk.Txs))
+			count := int32(end - i) //nolint:gosec
+			c.numTxsInProgress.Add(count)
+			if !txsBatchForDependencyGraph.Write(&dependencygraph.TransactionBatch{
+				ID:  c.txBatchIDToDepGraph,
+				Txs: blk.Txs[i:end],
+			}) {
+				c.numTxsInProgress.Add(-count)
+				return nil
 			}
+			// The graph's order enforcer needs contiguous IDs across reconnects.
+			c.txBatchIDToDepGraph++
 		}
 
-		if len(blk.Rejected) > 0 {
-			rejected := make(dependencygraph.TxNodeBatch, len(blk.Rejected))
-			for i, tx := range blk.Rejected {
-				rejected[i] = dependencygraph.NewRejectedTransactionNode(tx)
-			}
-			txBatchForVcService.Write(rejected)
+		if len(blk.Rejected) == 0 {
+			continue
+		}
+		rejected := make(dependencygraph.TxNodeBatch, len(blk.Rejected))
+		for i, tx := range blk.Rejected {
+			rejected[i] = dependencygraph.NewRejectedTransactionNode(tx)
+		}
+		count := int32(len(rejected)) //nolint:gosec
+		c.numTxsInProgress.Add(count)
+		if !txBatchForVcService.Write(rejected) {
+			c.numTxsInProgress.Add(-count)
+			return nil
 		}
 	}
 
@@ -429,7 +421,7 @@ func (c *Service) sendTxStatus(
 			return nil
 		}
 
-		// Count checkpoint feedback too: its transaction was counted on arrival,
+		// Count checkpoint feedback too: its transaction was counted at admission,
 		// but it has no transaction status.
 		c.numTxsInProgress.Add(-txCount(txStatus))
 

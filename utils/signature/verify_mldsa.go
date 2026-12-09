@@ -58,7 +58,7 @@ func (v *mlDSAVerifier) Verify(data []byte, endorsements []*applicationpb.Endors
 	}
 
 	if err := mldsa.Verify(v.key, data, endorsements[0].GetEndorsement(), nil); err != nil {
-		return ErrSignatureMismatch
+		return errors.Join(ErrSignatureMismatch, err)
 	}
 	return nil
 }

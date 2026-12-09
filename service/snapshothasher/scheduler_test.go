@@ -12,11 +12,7 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/committerpb"
-	"github.com/Chaguar/common/utils/retry"
-	"github.com/cockroachdb/errors"
-	"github.com/jackc/pgerrcode"
 	"github.com/stretchr/testify/require"
-	"github.com/yugabyte/pgx/v5/pgconn"
 
 	"github.com/Chaguar/committer/service/vc"
 	"github.com/Chaguar/committer/utils/statedb"
@@ -471,17 +467,7 @@ func TestHashSnapshotIfNeededAfterClosedCloneDeletion(t *testing.T) {
 			observed, err := env.state.Read(ctx, ref.TxId)
 			require.NoError(t, err)
 			require.NoError(t, env.state.Update(ctx, ref, statedb.SnapshotUpdate{Status: tc.status}))
-			// YugabyteDB can ask for a restart during DROP DATABASE. Deletion by tx ID is safe to replay.
-			dropRetry := &retry.Profile{MaxElapsedTime: new(30 * time.Second)}
-			err = retry.Execute(ctx, dropRetry, func() error {
-				deleteErr := statedb.DeleteSnapshotClone(ctx, env.config.Database, ref.TxId)
-				var pgErr *pgconn.PgError
-				if deleteErr != nil && (!errors.As(deleteErr, &pgErr) || pgErr.Code != pgerrcode.SerializationFailure) {
-					return errors.Join(retry.ErrNonRetryable, deleteErr)
-				}
-				return deleteErr
-			}, retry.ErrNonRetryable)
-			require.NoError(t, err)
+			require.NoError(t, statedb.DeleteSnapshotClone(ctx, env.config.Database, ref.TxId))
 			next := committerpb.NewTxRef("after-deletion-"+tc.name, 960400, 0)
 			env.dbEnv.SeedSnapshotRecord(t, vc.SnapshotFixture{Ref: next, Status: committerpb.SnapshotState_PENDING})
 

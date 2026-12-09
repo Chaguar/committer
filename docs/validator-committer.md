@@ -483,8 +483,9 @@ The drop and the record update cannot be one atomic transaction: PostgreSQL does
 name, and only if the locked record still has the status it checked. If the command stops
 between the two steps, the record still names the deleted database; running it again uses
 `DROP DATABASE IF EXISTS`, then clears the name. Clearing the name before dropping would risk
-leaving a database that no record names. A failed or interrupted run leaves an unknown
-outcome, and the operator should run the command again.
+leaving a database that no record names. The command automatically retries the drop on
+SQLSTATE `40001` (serialization failure), using `database.retry` within the command
+`--timeout`. If the command still fails or is interrupted, rerun it with `--tx-id`.
 
 ## 6. gRPC Service API
 

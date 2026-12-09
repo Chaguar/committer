@@ -130,9 +130,10 @@ Task 2 step **e**.
 
 The coordinator handles this feedback in three steps:
 
-1. Forward the batch to the sidecar, even if it has no statuses. Drop it only if it has neither statuses nor feedback.
-2. Use the feedback's `TxRef` to remove the checkpoint from `txBeingValidated` and release its dependency-graph node.
-   Otherwise, a retry would wait forever on the old node's writes.
+1. Use the feedback's `TxRef` to remove the checkpoint from the responding VC worker's `txBeingValidated` map.
+   If the worker no longer tracks it, discard the feedback.
+2. Forward the remaining batch, including valid ordinary results. Drop it only if it has neither results nor feedback.
+   After enqueueing the batch, release the tracked checkpoint's dependency-graph node so a retry does not wait on it.
 3. Count the feedback as one transaction when updating `numTxsInProgress` and the status queue's count. The `txCount`
    helper handles both statuses and feedback. Without this count, the coordinator would never report idle after a hold,
    and the sidecar could not restart its session.

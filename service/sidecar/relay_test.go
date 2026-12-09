@@ -386,6 +386,47 @@ func TestRelayHeldCheckpointReleasesSlot(t *testing.T) {
 	test.RequireIntMetricValue(t, 0, r.metrics.waitingTransactionsQueueSize)
 }
 
+func TestRelayIgnoresUntrackedCheckpointFeedback(t *testing.T) {
+	t.Parallel()
+	blk, txIDs := createBlockForTest(t, 1, nil)
+	var dedup txIDDedup
+	mappedBlock, err := mapBlock(blk, &dedup, TxParsingConfig{})
+	require.NoError(t, err)
+
+	const limit = 10
+	r := newStatusTestRelay(t, limit, mappedBlock)
+	queue := make(chan *blockMappingResult, 1)
+	r.queueMappedBlock(t.Context(), channel.NewWriter(t.Context(), queue), mappedBlock)
+
+	statusBatch := make(chan *servicepb.TxStatusBatch, 3)
+	statusBatch <- &servicepb.TxStatusBatch{CheckpointFeedback: &servicepb.CheckpointFeedback{
+		Signal: servicepb.CheckpointFeedback_HALT,
+		Ref:    committerpb.NewTxRef("old-checkpoint", 0, 2),
+	}}
+	statusBatch <- &servicepb.TxStatusBatch{
+		CheckpointFeedback: &servicepb.CheckpointFeedback{
+			Signal: servicepb.CheckpointFeedback_HOLD,
+			Ref:    committerpb.NewTxRef("wrong-tx-id", 1, 2),
+		},
+		TxResult: servicepb.NewTxResults([]*committerpb.TxStatus{
+			committerpb.NewTxStatus(committerpb.Status_COMMITTED, txIDs[0], 1, 0),
+			committerpb.NewTxStatus(committerpb.Status_COMMITTED, txIDs[1], 1, 1),
+		}),
+	}
+	statusBatch <- &servicepb.TxStatusBatch{CheckpointFeedback: &servicepb.CheckpointFeedback{
+		Signal: servicepb.CheckpointFeedback_HOLD,
+		Ref:    committerpb.NewTxRef(txIDs[2], 1, 2),
+	}}
+
+	err = r.processStatusBatch(t.Context(), statusBatch)
+	require.ErrorIs(t, err, retry.ErrBackOff)
+	require.ErrorContains(t, err, txIDs[2])
+	require.Equal(t, int64(limit), r.waitingTxsSlots.Load(t))
+	test.RequireIntMetricValue(t, 0, r.metrics.waitingTransactionsQueueSize)
+	test.RequireIntMetricValue(t, 0, r.metrics.checkpointFeedbackTotal.WithLabelValues("HALT"))
+	test.RequireIntMetricValue(t, 1, r.metrics.checkpointFeedbackTotal.WithLabelValues("HOLD"))
+}
+
 // newStatusTestRelay returns a relay with the given slot limit that tracks mappedBlock, ready
 // for processStatusBatch.
 func newStatusTestRelay(t *testing.T, limit int64, mappedBlock *blockMappingResult) *relay {

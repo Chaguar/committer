@@ -127,6 +127,14 @@ func (v *NsVerifier) VerifyNs(txID string, tx *applicationpb.Tx, nsIndex int) er
 	return v.Verify(data, tx.Endorsements[nsIndex].EndorsementsWithIdentity)
 }
 
+// UpdateIdentities refreshes the embedded verifier, if the policy has one.
+func (v *NsVerifier) UpdateIdentities(idDeserializer msp.IdentityDeserializer) error {
+	if v.verifier == nil {
+		return nil
+	}
+	return v.verifier.UpdateIdentities(idDeserializer)
+}
+
 // UpdateIdentities is nop for keyVerifier.
 func (*keyVerifier) UpdateIdentities(msp.IdentityDeserializer) error {
 	return nil

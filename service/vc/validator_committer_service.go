@@ -264,6 +264,7 @@ func (vc *ValidatorCommitterService) receiveTransactions(
 	ctx context.Context,
 	stream servicepb.ValidationAndCommitService_StartValidateAndCommitStreamServer,
 ) error {
+	receivedTxBatch := channel.NewWriter(ctx, vc.queues.receivedTxBatch)
 	for ctx.Err() == nil {
 		b, err := stream.Recv()
 		if err != nil {
@@ -272,7 +273,31 @@ func (vc *ValidatorCommitterService) receiveTransactions(
 		txCount := len(b.Transactions)
 		logger.Debugf("Received batch of %d transactions", txCount)
 		promutil.AddToCounter(vc.metrics.transactionReceivedTotal, txCount)
-		vc.queues.receivedTxBatch <- b
+		// Coordinator sends transaction batches to VC and reads statuses back
+		// on the same stream. Inside VC, one goroutine receives batches and puts
+		// them on the input queue. Another takes results from the status queue
+		// and sends them back to Coordinator.
+		//
+		// If Coordinator stops reading statuses, the status queue can fill up.
+		// VC's workers then get stuck trying to pass results to the next stage.
+		// Eventually they stop taking new batches from the input queue. That
+		// queue fills too, and the receiver gets stuck trying to enqueue a
+		// batch it has already read from the stream.
+		//
+		// If the stream disconnects at this point, the status sender can exit,
+		// but a plain channel send would leave the receiver stuck. VC won't
+		// accept Coordinator's replacement stream until both goroutines exit.
+		// That leaves no stream to drain the status queue, so the pipeline
+		// can't make room in the input queue either.
+		//
+		// Cancel the enqueue so the receiver can exit and VC can accept the
+		// replacement stream. Batches already in VC's queue stay there. After
+		// the stream fails, Coordinator requeues transactions it still tracks
+		// as in flight. That includes the transactions in this batch if VC
+		// read it from the stream but never put it on the input queue.
+		if !receivedTxBatch.Write(b) {
+			return nil
+		}
 	}
 
 	return nil

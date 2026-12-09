@@ -33,17 +33,12 @@ WHERE db_name = $1`
 // rejectSnapshotIfPriorNotCheckpointed gates a new _snapshot request so that at
 // most one snapshot lifecycle is active. The request is accepted only when the
 // latest _snapshot record (tracked via statedb.LatestSnapshotPointerKey) is
-// CHECKPOINTED, or none exists yet; otherwise the incoming snapshot transaction
-// is rejected WITHOUT creating a snapshot database or writing a _snapshot record.
+// CHECKPOINTED or ABORTED, or none exists yet. A rejected request creates
+// neither a snapshot database nor a _snapshot record.
 //
 // The incoming _snapshot write is removed from vTx.newWrites and its status is
 // set in vTx.invalidTxStatus, so the normal status path reports the rejection
 // and createSnapshotIfPresent then sees an empty newWrites and no-ops.
-//
-// Rejection status:
-//   - COMPLETED latest record (finished but never checkpointed) -> NO_CHECKPOINT.
-//   - any other non-CHECKPOINTED state (UNSPECIFIED/PENDING/IN_PROGRESS/FAILED)
-//     or a record that fails to decode -> IN_PROGRESS (conservative).
 //
 // The latest-snapshot pointer is written atomically with the _snapshot row it
 // targets (see setLatestSnapshotKeyIfPresent in database.go), so this lookup is
@@ -118,10 +113,9 @@ func (db *database) determineSnapshotStatus(ctx context.Context) (committerpb.St
 	switch state.Status {
 	case committerpb.SnapshotState_CHECKPOINTED, committerpb.SnapshotState_ABORTED:
 		return committerpb.Status_STATUS_UNSPECIFIED, nil
-	case committerpb.SnapshotState_COMPLETED:
-		return committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT, nil
 	default:
-		return committerpb.Status_REJECTED_SNAPSHOT_IN_PROGRESS, nil
+		// Local hashing progress must not change persisted verdicts or later snapshot digests.
+		return committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT, nil
 	}
 }
 

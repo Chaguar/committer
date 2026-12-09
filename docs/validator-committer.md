@@ -280,9 +280,10 @@ See [Checkpoint feedback gate](sidecar.md#checkpoint-feedback-gate) and [checkpo
 
 The snapshot admission check (`rejectSnapshotIfPriorNotCheckpointed`) applies to a **new snapshot request**,
 not a snapshot abort. It accepts the first request, or a request after the latest snapshot becomes
-`CHECKPOINTED` or `ABORTED`. Otherwise it rejects the request with `REJECTED_SNAPSHOT_NO_CHECKPOINT` or
-`REJECTED_SNAPSHOT_IN_PROGRESS`. Aborting a snapshot allows another request even when the old snapshot
-cannot be hashed.
+`CHECKPOINTED` or `ABORTED`. While the latest snapshot is open, the VC always records
+`REJECTED_SNAPSHOT_NO_CHECKPOINT` (120), regardless of local hashing progress. Sidecar publishes this verdict in
+the block's transaction filter, and later snapshots hash the status in `tx_status`. To see local hashing progress,
+use `committer db clone list`. Aborting a snapshot allows another request even when the old snapshot cannot be hashed.
 
 The validator handles a snapshot abort through the checkpoint path. If the latest snapshot is missing,
 has a different block number, or is already `CHECKPOINTED` or `ABORTED`, it rejects the transaction with

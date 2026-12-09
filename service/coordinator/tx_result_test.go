@@ -105,12 +105,16 @@ func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T
 		err := vc.receiveStatusAndForwardToOutput(ctx, stream, channel.NewWriter(ctx, nodes), statuses)
 		require.ErrorIs(t, err, io.EOF)
 	}
+	// Step 1: Drop stale feedback from the old VC after reassignment.
+	t.Log("Step 1: Drop stale feedback from the old VC after reassignment")
 	feedback := &servicepb.CheckpointFeedback{Signal: servicepb.CheckpointFeedback_HOLD, Ref: cp.VCTx.Ref}
 	receive(oldVC, &servicepb.TxStatusBatch{CheckpointFeedback: feedback})
 	require.Zero(t, statuses.len())
 	require.Zero(t, statuses.readyCount())
 	require.Empty(t, nodes)
 
+	// Step 2: Keep the old VC's ordinary result while dropping its stale feedback.
+	t.Log("Step 2: Keep the old VC's ordinary result while dropping its stale feedback")
 	ordinary := &dependencygraph.TransactionNode{VCTx: &servicepb.VcTx{Ref: committerpb.NewTxRef("ordinary", 10, 1)}}
 	oldVC.addTxsBeingValidated(dependencygraph.TxNodeBatch{ordinary})
 	result := &servicepb.TxResult{
@@ -126,6 +130,8 @@ func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T
 	require.Len(t, nodes, 1)
 	require.Equal(t, dependencygraph.TxNodeBatch{ordinary}, <-nodes)
 
+	// Step 3: Forward feedback from the current VC once and drop the duplicate.
+	t.Log("Step 3: Forward feedback from the current VC once and drop the duplicate")
 	receive(currentVC, &servicepb.TxStatusBatch{CheckpointFeedback: feedback})
 	receive(currentVC, &servicepb.TxStatusBatch{CheckpointFeedback: feedback})
 	require.EqualValues(t, 1, statuses.readyCount())

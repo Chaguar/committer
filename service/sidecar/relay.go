@@ -353,7 +353,7 @@ func (r *relay) processStatusBatch(
 		}
 
 		// Handle feedback separately because a held or halted checkpoint has no status.
-		if feedback := tStatus.CheckpointFeedback; feedback != nil && r.releaseCheckpointSlot(feedback) {
+		if feedback := tStatus.CheckpointFeedback; feedback != nil && r.releaseTrackedCheckpointSlot(feedback) {
 			if err := r.processCheckpointFeedback(ctx, feedback); err != nil {
 				return err
 			}
@@ -417,11 +417,9 @@ func (r *relay) processStatusBatch(
 	}
 }
 
-// releaseCheckpointSlot releases the slot of a held or halted checkpoint, which returns feedback
-// instead of a status. The session restart that follows would reset the slots anyway, but the
-// relay must not rely on that to keep its count right. It reports whether feedback matches
-// a tracked transaction so an unmatched response cannot pause or stop the relay.
-func (r *relay) releaseCheckpointSlot(feedback *servicepb.CheckpointFeedback) bool {
+// releaseTrackedCheckpointSlot releases a slot only for feedback matching a tracked checkpoint.
+// HOLD and HALT return no status, so the relay must release the slot before changing intake state.
+func (r *relay) releaseTrackedCheckpointSlot(feedback *servicepb.CheckpointFeedback) bool {
 	if feedback.Signal == servicepb.CheckpointFeedback_SIGNAL_UNSPECIFIED {
 		return false
 	}

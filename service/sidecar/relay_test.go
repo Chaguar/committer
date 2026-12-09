@@ -357,36 +357,7 @@ func TestRelayDrainWaitsForRejectedTxs(t *testing.T) {
 	require.Equal(t, int64(100), r.waitingTxsSlots.Load(t))
 }
 
-// TestRelayHeldCheckpointReleasesSlot verifies that held checkpoint feedback releases the slot
-// its checkpoint took, since a held checkpoint returns no status.
-func TestRelayHeldCheckpointReleasesSlot(t *testing.T) {
-	t.Parallel()
-	blk, txIDs := createBlockForTest(t, 0, nil)
-	var dedup txIDDedup
-	mappedBlock, err := mapBlock(blk, &dedup, TxParsingConfig{})
-	require.NoError(t, err)
-
-	const limit = 10
-	r := newStatusTestRelay(t, limit, mappedBlock)
-	queue := make(chan *blockMappingResult, 1)
-	r.queueMappedBlock(t.Context(), channel.NewWriter(t.Context(), queue), mappedBlock)
-
-	statusBatch := make(chan *servicepb.TxStatusBatch, 2)
-	statusBatch <- &servicepb.TxStatusBatch{TxResult: servicepb.NewTxResults([]*committerpb.TxStatus{
-		committerpb.NewTxStatus(committerpb.Status_COMMITTED, txIDs[0], 0, 0),
-		committerpb.NewTxStatus(committerpb.Status_COMMITTED, txIDs[1], 0, 1),
-	})}
-	statusBatch <- &servicepb.TxStatusBatch{CheckpointFeedback: &servicepb.CheckpointFeedback{
-		Signal: servicepb.CheckpointFeedback_HOLD,
-		Ref:    committerpb.NewTxRef(txIDs[2], 0, 2),
-	}}
-
-	require.ErrorIs(t, r.processStatusBatch(t.Context(), statusBatch), retry.ErrBackOff)
-	require.Equal(t, int64(limit), r.waitingTxsSlots.Load(t))
-	test.RequireIntMetricValue(t, 0, r.metrics.waitingTransactionsQueueSize)
-}
-
-func TestRelayIgnoresUntrackedCheckpointFeedback(t *testing.T) {
+func TestRelayCheckpointFeedbackReleasesOnlyTrackedSlot(t *testing.T) {
 	t.Parallel()
 	blk, txIDs := createBlockForTest(t, 1, nil)
 	var dedup txIDDedup

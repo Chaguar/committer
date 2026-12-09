@@ -16,6 +16,7 @@ import (
 	"github.com/Chaguar/common/utils/retry"
 	"github.com/cockroachdb/errors"
 	"github.com/jackc/pgerrcode"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yugabyte/pgx/v5"
 	"github.com/yugabyte/pgx/v5/pgconn"
@@ -165,11 +166,15 @@ func TestCreateSnapshotDatabaseInvalidatesConnectionCache(t *testing.T) {
 	t.Log("Step 2: Cache the disabled connection flag")
 	require.NoError(t, statedb.AdminExec(ctx, env.DBConf,
 		fmt.Sprintf("ALTER DATABASE %s ALLOW_CONNECTIONS false", clone)))
-	pool, err := statedb.NewPool(ctx, &cloneConfig)
-	if pool != nil {
-		pool.Close()
-	}
-	require.ErrorContains(t, err, "not currently accepting connections")
+
+	// Wait for YugabyteDB to enforce the disabled flag before re-enabling it.
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		pool, poolErr := statedb.NewPool(ctx, &cloneConfig)
+		if pool != nil {
+			pool.Close()
+		}
+		require.ErrorContains(ct, poolErr, "not currently accepting connections")
+	}, 30*time.Second, 100*time.Millisecond)
 
 	// Step 3: Reproduce the clone workflow's non-DDL re-enable, which leaves the cache stale.
 	t.Log("Step 3: Re-enable without invalidating the catalog cache")
@@ -181,6 +186,13 @@ func TestCreateSnapshotDatabaseInvalidatesConnectionCache(t *testing.T) {
 	require.NoError(t, env.DB.pool.QueryRow(ctx,
 		"SELECT datallowconn FROM pg_database WHERE datname = $1", name).Scan(&allowsConnections))
 	require.True(t, allowsConnections)
+
+	// Confirm the refusal is still cached so Step 4 exercises invalidation.
+	pool, err := statedb.NewPool(ctx, &cloneConfig)
+	if pool != nil {
+		pool.Close()
+	}
+	require.ErrorContains(t, err, "not currently accepting connections")
 
 	// Step 4: Reusing a COMPLETE clone must invalidate the stale flag before returning success.
 	t.Log("Step 4: Reuse the clone and verify it accepts connections")

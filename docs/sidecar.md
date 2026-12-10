@@ -260,6 +260,7 @@ enum Status {
    REJECTED_DUPLICATE_SNAPSHOT_IN_BLOCK = 121;         // More than one `_snapshot` TX in a block; only the first is processed, the rest rejected.
    REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT = 122;        // A digest checkpoint or abort names a missing or different snapshot, or one already CHECKPOINTED/ABORTED.
    MALFORMED_CHECKPOINT_INVALID_VALUE = 123;           // `_checkpoint` value is neither a 32-byte SHA-256 digest nor exact UTF-8 "abort".
+   MALFORMED_NAMESPACE_POLICY_UPDATE_WITH_DATA_WRITE = 124; // Policy update and data write for the same namespace.
 }
 ```
 
@@ -307,8 +308,10 @@ The sidecar applies additional form checks for system namespaces before forwardi
   digest or the exact UTF-8 marker `abort` (`servicepb.CheckpointAbortValue`). Empty values,
   other short values, and other lengths are rejected with `MALFORMED_CHECKPOINT_INVALID_VALUE`.
   A 32-byte value beginning with `abort` remains a digest, not an abort.
-- `_meta` keeps the existing namespace-policy update checks. `_config` is rejected if submitted as an
-  application transaction namespace.
+- A transaction may update a namespace policy in `_meta` and write data in a different namespace. If it
+  updates the policy and writes data in the same namespace, the sidecar rejects it with
+  `MALFORMED_NAMESPACE_POLICY_UPDATE_WITH_DATA_WRITE`. Submit those operations as separate transactions.
+- `_config` is rejected if submitted as an application transaction namespace.
 - Only the first `_snapshot` transaction in a block is accepted. Any additional `_snapshot` transaction in the same
   block is rejected with `REJECTED_DUPLICATE_SNAPSHOT_IN_BLOCK` (a stored status, so the outcome is recorded in the
   state database), regardless of the first snapshot's outcome. This bounds the snapshot drain to at most one barrier

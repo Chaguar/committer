@@ -517,7 +517,7 @@ func verifyTxForm(tx *applicationpb.Tx) committerpb.Status {
 		return status
 	}
 
-	nsIDs := make(map[string]any, len(tx.Namespaces))
+	namespaces := make(map[string]*applicationpb.TxNamespace, len(tx.Namespaces))
 	for _, ns := range tx.Namespaces {
 		// Checks that the application does not submit a config TX.
 		if ns.NsId == committerpb.ConfigNamespaceID {
@@ -526,7 +526,7 @@ func verifyTxForm(tx *applicationpb.Tx) committerpb.Status {
 		if !committerpb.IsSystemNamespace(ns.NsId) && policy.ValidateNamespaceID(ns.NsId) != nil {
 			return committerpb.Status_MALFORMED_NAMESPACE_ID_INVALID
 		}
-		if _, ok := nsIDs[ns.NsId]; ok {
+		if _, ok := namespaces[ns.NsId]; ok {
 			return committerpb.Status_MALFORMED_DUPLICATE_NAMESPACE
 		}
 
@@ -537,7 +537,23 @@ func verifyTxForm(tx *applicationpb.Tx) committerpb.Status {
 				return status
 			}
 		}
-		nsIDs[ns.NsId] = nil
+		namespaces[ns.NsId] = ns
+	}
+	return checkPolicyUpdateWithDataWrite(namespaces)
+}
+
+// checkPolicyUpdateWithDataWrite rejects a TX that updates a namespace's policy and writes
+// data in that same namespace. Those operations must be submitted as separate transactions.
+func checkPolicyUpdateWithDataWrite(namespaces map[string]*applicationpb.TxNamespace) committerpb.Status {
+	meta := namespaces[committerpb.MetaNamespaceID]
+	if meta == nil || len(namespaces) < 2 {
+		return statusNotYetValidated
+	}
+	// Each policy update key is a namespace ID. A matching user namespace already passed the write check.
+	for _, rw := range meta.ReadWrites {
+		if _, ok := namespaces[string(rw.Key)]; ok {
+			return committerpb.Status_MALFORMED_NAMESPACE_POLICY_UPDATE_WITH_DATA_WRITE
+		}
 	}
 	return statusNotYetValidated
 }

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
 	"github.com/Chaguar/common/utils/retry"
 	"github.com/cockroachdb/errors"
@@ -42,13 +43,20 @@ type (
 		checkpointHoldRetryInterval time.Duration
 		// checkpointHeld keeps the gauge at "held" across session restarts.
 		// A later batch without feedback resets it to "running".
-		checkpointHeld  atomic.Bool
+		checkpointHeld atomic.Bool
+		// Keyed by checkpoint key; preprocessing adds entries and final status processing removes them.
+		pendingDigests  utils.SyncMap[string, *pendingDigest]
 		txParsing       TxParsingConfig
 		waitingTxsSlots *utils.Slots
 		metrics         *perfMetrics
 		// committedBlockMu protects processCommittedBlocksInOrder from concurrent execution
 		// by sendBlocksToCoordinator and processStatusBatch goroutines.
 		committedBlockMu sync.Mutex
+	}
+
+	pendingDigest struct {
+		ref   *committerpb.TxRef
+		final *channel.Ready
 	}
 
 	relayRunConfig struct {
@@ -99,6 +107,7 @@ func (r *relay) run(ctx context.Context, config *relayRunConfig) error { //nolin
 	r.outgoingConfigBlocks = config.outgoingConfigBlocks
 	r.outgoingCommittedBlockWithTxs = config.outgoingCommittedBlockWithTxs
 	r.inFlightBlocks.reset(config.nextExpectedBlockByCoordinator)
+	r.pendingDigests.Clear()
 	r.waitingTxsSlots = utils.NewSlots(int64(config.waitingTxsLimit))
 	// Reset the gauge with the slots so it does not count transactions from the old session.
 	promutil.SetGauge(r.metrics.waitingTransactionsQueueSize, 0)
@@ -193,10 +202,69 @@ func (r *relay) submitMappedBlock(
 		return r.submitConfigBlock(ctx, queue, block, mappedBlock)
 	case mappedBlock.snapshotTx != nil:
 		return r.submitSnapshotBlock(ctx, queue, mappedBlock)
-	default: // Common case: an ordinary user block with no submission barrier.
-		r.queueMappedBlock(ctx, queue, mappedBlock)
-		return nil
+	default:
+		return r.submitBlockTransactions(ctx, queue, mappedBlock)
 	}
+}
+
+// submitBlockTransactions preserves order in the uncommon case of two checkpoints for one key.
+// An abort first needs no extra wait: it never returns HOLD, and if it commits, VC rejects
+// a later digest without checking hash readiness. Coordinator already orders same-key conflicts.
+// A digest first can return HOLD, ending its attempt without a final status. Withhold any
+// later digest or abort for that key so it cannot overtake the held digest during replay.
+// Send the block prefix before waiting so a same-block successor cannot block its own predecessor.
+func (r *relay) submitBlockTransactions(
+	ctx context.Context,
+	queue channel.Writer[*blockMappingResult],
+	mappedBlock *blockMappingResult,
+) error {
+	txs := mappedBlock.block.Txs
+	rejected := mappedBlock.block.Rejected
+	start := 0
+	for i, tx := range txs {
+		write := checkpointWrite(tx)
+		if write == nil {
+			continue
+		}
+		key := string(write.Key)
+		if pending, ok := r.pendingDigests.Load(key); ok {
+			r.queueBlockSegment(ctx, queue, mappedBlock, &servicepb.CoordinatorBatch{
+				Txs: txs[start:i], Rejected: rejected,
+			})
+			start, rejected = i, nil
+			if !pending.final.WaitForReady(ctx) {
+				return errors.Wrap(ctx.Err(), "checkpoint successor wait ended")
+			}
+		}
+		if string(write.Value) != servicepb.CheckpointAbortValue {
+			r.pendingDigests.Store(key, &pendingDigest{ref: tx.Ref, final: channel.NewReady()})
+		}
+	}
+
+	if start == 0 && len(rejected) == len(mappedBlock.block.Rejected) {
+		r.queueMappedBlock(ctx, queue, mappedBlock)
+	} else {
+		r.queueBlockSegment(ctx, queue, mappedBlock, &servicepb.CoordinatorBatch{
+			Txs: txs[start:], Rejected: rejected,
+		})
+	}
+	return nil
+}
+
+func (r *relay) queueBlockSegment(
+	ctx context.Context,
+	queue channel.Writer[*blockMappingResult],
+	mappedBlock *blockMappingResult,
+	batch *servicepb.CoordinatorBatch,
+) {
+	if len(batch.Txs) == 0 && len(batch.Rejected) == 0 {
+		return
+	}
+	r.queueMappedBlock(ctx, queue, &blockMappingResult{
+		blockNumber: mappedBlock.blockNumber,
+		block:       batch,
+		withStatus:  mappedBlock.withStatus,
+	})
 }
 
 // submitConfigBlock submits a config block as a submission barrier: drain all previously
@@ -228,25 +296,16 @@ func (r *relay) submitSnapshotBlock(
 	mappedBlock *blockMappingResult,
 ) error {
 	if len(mappedBlock.block.Txs) > 0 || len(mappedBlock.block.Rejected) > 0 {
-		r.queueMappedBlock(ctx, queue, &blockMappingResult{
-			blockNumber: mappedBlock.blockNumber,
-			block: &servicepb.CoordinatorBatch{
-				Txs:      mappedBlock.block.Txs,
-				Rejected: mappedBlock.block.Rejected,
-			},
-			withStatus: mappedBlock.withStatus,
-		})
+		if err := r.submitBlockTransactions(ctx, queue, mappedBlock); err != nil {
+			return err
+		}
 	}
 
 	if err := r.drain(ctx); err != nil {
 		return err
 	}
-	r.queueMappedBlock(ctx, queue, &blockMappingResult{
-		blockNumber: mappedBlock.blockNumber,
-		block: &servicepb.CoordinatorBatch{
-			Txs: []*servicepb.TxWithRef{mappedBlock.snapshotTx},
-		},
-		withStatus: mappedBlock.withStatus,
+	r.queueBlockSegment(ctx, queue, mappedBlock, &servicepb.CoordinatorBatch{
+		Txs: []*servicepb.TxWithRef{mappedBlock.snapshotTx},
 	})
 	return r.drain(ctx)
 }
@@ -255,6 +314,13 @@ func (r *relay) submitSnapshotBlock(
 // It returns a wrapped context error if the context is cancelled while waiting.
 func (r *relay) drain(ctx context.Context) error {
 	r.waitingTxsSlots.WaitTillEmpty(ctx)
+	// Feedback releases a slot without resolving the digest. A snapshot or config barrier
+	// must not open during the HOLD pause just because no slots are occupied.
+	for digest := range r.pendingDigests.IterValues() {
+		if !digest.final.WaitForReady(ctx) {
+			break
+		}
+	}
 	return errors.Wrap(ctx.Err(), "context ended")
 }
 
@@ -293,8 +359,8 @@ func (r *relay) sendBlocksToCoordinator(
 		}
 
 		startTime := time.Now()
-		// A snapshot block is split into two segments that share the same block number and
-		// the same whole-block withStatus. Only the first segment registers the block; later
+		// Segments of a block share its number and whole-block withStatus.
+		// Only the first segment registers the block; later
 		// segments are reported as already tracked. Note that this shared
 		// withStatus tracks all TXs of the original block, so it may reference more txIDs than the
 		// current segment's CoordinatorBatch (mappedBlock.block) sends to the coordinator — the
@@ -400,6 +466,7 @@ func (r *relay) processStatusBatch(
 				// This can never occur unless there is a bug in the relay or the coordinator.
 				return err
 			}
+			r.resolveDigest(blkWithStatus.txs[txStatus.Ref.TxNum])
 			txStatusProcessedCount++
 
 			statusReport = append(statusReport, txStatus)
@@ -414,6 +481,18 @@ func (r *relay) processStatusBatch(
 		promutil.AddToGauge(r.metrics.waitingTransactionsQueueSize, -int(txStatusProcessedCount))
 		r.processCommittedBlocksInOrder(ctx, outgoingCommittedBlock, outgoingCommittedBlockWithTxs)
 		promutil.Observe(r.metrics.transactionStatusesProcessingInRelaySeconds, time.Since(startTime))
+	}
+}
+
+func (r *relay) resolveDigest(tx *servicepb.TxWithRef) {
+	write := checkpointWrite(tx)
+	if write == nil {
+		return
+	}
+	key := string(write.Key)
+	if digest, ok := r.pendingDigests.Load(key); ok && digest.ref == tx.Ref {
+		r.pendingDigests.Delete(key)
+		digest.final.SignalReady()
 	}
 }
 
@@ -555,4 +634,13 @@ func (r *relay) setLastCommittedBlockNumber(
 		}
 		expectedNextBlockToBeCommitted = blkNum + 1
 	}
+}
+
+// checkpointWrite extracts the single write of a checkpoint accepted by the mapper.
+func checkpointWrite(tx *servicepb.TxWithRef) *applicationpb.ReadWrite {
+	namespaces := tx.GetContent().GetNamespaces()
+	if len(namespaces) != 1 || namespaces[0].NsId != committerpb.CheckpointNamespaceID {
+		return nil
+	}
+	return namespaces[0].ReadWrites[0]
 }

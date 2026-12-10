@@ -576,6 +576,37 @@ func TestCheckMetaNamespaceThresholdKey(t *testing.T) {
 	}
 }
 
+func TestMapBlockRejectsNoncanonicalCheckpointKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		value []byte
+	}{
+		{name: "digest", value: make([]byte, 32)},
+		{name: "abort", value: []byte(servicepb.CheckpointAbortValue)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			txb := &workload.TxBuilder{ChannelID: testChannelID}
+			tx := txb.MakeTx(&applicationpb.Tx{
+				Namespaces: []*applicationpb.TxNamespace{{
+					NsId:       committerpb.CheckpointNamespaceID,
+					ReadWrites: []*applicationpb.ReadWrite{{Key: []byte{2, 0, 42}, Value: tc.value}},
+				}},
+				Endorsements: dummyEndorsements(1),
+			})
+			block := workload.MapToOrdererBlock(43, []*servicepb.LoadGenTx{tx})
+			var dedup txIDDedup
+			mapped, err := mapBlock(block, &dedup, TxParsingConfig{})
+			require.NoError(t, err)
+			require.Empty(t, mapped.block.Txs)
+			require.Len(t, mapped.block.Rejected, 1)
+			require.Equal(t, tx.Id, mapped.block.Rejected[0].Ref.TxId)
+			require.Equal(t, committerpb.Status_MALFORMED_CHECKPOINT_INVALID_KEY, mapped.block.Rejected[0].Status)
+		})
+	}
+}
+
 func TestCheckpointValueForm(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

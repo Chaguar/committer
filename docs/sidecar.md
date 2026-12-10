@@ -300,8 +300,8 @@ The sidecar applies additional form checks for system namespaces before forwardi
   Ordinary user namespaces with no writes still use `MALFORMED_NO_WRITES`.
 - `_checkpoint` transactions must be standalone: exactly one namespace, and that namespace must be `_checkpoint`. The
   namespace must contain exactly one read-write with an omitted version, no reads-only entries, and no blind writes. The read-write key must
-  contain only the snapshot's block number, encoded by `servicepb.CheckpointKey`. The sidecar decodes it with
-  `servicepb.BlockNumFromCheckpointKey` and rejects any extra bytes. Invalid checkpoint format is rejected with
+  contain only the snapshot's block number in the canonical encoding from `servicepb.CheckpointKey`. The sidecar rejects
+  noncanonical encodings (such as leading-zero padding) and trailing bytes. Invalid checkpoint format is rejected with
   `MALFORMED_CHECKPOINT_INVALID_KEY`. A transaction that mixes `_checkpoint` with a user namespace is rejected with
   `MALFORMED_SYSTEM_TX_NOT_STANDALONE`. The value must be either a raw 32-byte SHA-256
   digest or the exact UTF-8 marker `abort` (`servicepb.CheckpointAbortValue`). Empty values,
@@ -378,9 +378,9 @@ When a valid `_snapshot` marker transaction (a **snapshot request** — see
 [System namespace transaction forms](#system-namespace-transaction-forms)) appears in a block, the sidecar treats it
 as a submission barrier and always sends it last, regardless of where it originally appeared in the block:
 
-A snapshot abort uses the `_checkpoint` namespace and is not a barrier. It creates no clone
-and follows ordinary checkpoint batching. The one-`_snapshot`-per-block rule and
-`REJECTED_DUPLICATE_SNAPSHOT_IN_BLOCK` likewise apply to requests only.
+A snapshot abort uses the `_checkpoint` namespace and creates no clone. It follows the
+[same-key checkpoint ordering rule](#checkpoint-feedback-gate), not the snapshot barrier.
+The one-`_snapshot`-per-block rule and `REJECTED_DUPLICATE_SNAPSHOT_IN_BLOCK` apply to requests only.
 
 1. Submit every other transaction in the block (regardless of whether it originally preceded or followed the
    snapshot) to the coordinator.
@@ -390,8 +390,9 @@ and follows ordinary checkpoint batching. The one-`_snapshot`-per-block rule and
 4. Wait for `waitingTxsSlots.WaitTillEmpty(ctx)` again so the snapshot transaction reaches a final status from the VC.
 5. Resume submission of later transactions and later blocks.
 
-The drain ends when the sidecar receives the snapshot transaction status, normally `COMMITTED`. It does not wait for
-the snapshot's hash, which the separate [snapshot hasher](snapshot-hasher.md) computes asynchronously.
+The drain after submission ends when the sidecar receives the snapshot transaction status, normally `COMMITTED`.
+It does not wait for that snapshot’s hash, which the separate [snapshot hasher](snapshot-hasher.md) computes
+asynchronously. An earlier digest on HOLD does not satisfy the drain before submission.
 
 Sending the snapshot transaction last means the snapshot always reflects the full effect of its block, since it is
 committed only after every other transaction in that block has already committed. This is why the snapshot is always
@@ -399,9 +400,8 @@ submitted last, not necessarily in its original position: whether it originally 
 last among the block's transactions, its outcome must still capture the whole block's writes.
 
 At most one snapshot barrier is applied per block: only the first `_snapshot` transaction in a block is accepted, so
-the block is split into at most two segments — one segment carrying every other transaction and rejected status in
-the block (in original order), followed by the snapshot transaction alone. When the block contains nothing but the
-snapshot, the first segment is omitted, leaving a single snapshot-only segment.
+the snapshot transaction goes in its own final segment. Earlier segments carry the other transactions and rejected
+statuses; the relay may split them at a same-key checkpoint successor. A snapshot-only block needs just one segment.
 
 #### Checkpoint feedback gate
 
@@ -411,6 +411,11 @@ the coordinator to the sidecar. A checkpoint for a missing or different snapshot
 instead. An abort-valued checkpoint emits no HOLD/HALT: it attests to no digest and is accepted
 or rejected through transaction statuses. A digest checkpoint for an aborted snapshot is rejected,
 never held indefinitely. See [validator-committer.md](validator-committer.md), Task 2 step **e**.
+
+**Same-key checkpoint ordering.** The sidecar submits a digest without waiting for its result. Before submitting
+a later `_checkpoint` for the same snapshot key (digest or abort), it waits for the earlier digest’s final transaction
+status. If both occur in one block, it sends the prefix before waiting. `HOLD` is not a final status: the successor
+stays unsent until replay retries the digest. The VC still decides the successor’s status.
 
 The sidecar acts on feedback only when its block number, transaction position, and transaction ID match a transaction
 tracked by the current relay session. Otherwise it ignores the feedback and still processes ordinary results in the batch.

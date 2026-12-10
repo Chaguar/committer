@@ -9,8 +9,9 @@ package workload
 import (
 	"context"
 
+	"github.com/Chaguar/common/utils/channel"
+
 	"github.com/Chaguar/committer/api/servicepb"
-	"github.com/Chaguar/committer/utils/channel"
 )
 
 type (

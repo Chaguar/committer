@@ -67,7 +67,7 @@ authoritative, detailed source for these conventions and keeps them in one place
   functions it calls (caller before callee).
 - **Reuse `utils/` and `Chaguar/common` helpers**; run `make lint` (or `make lint-go`).
 
-See the skill for concurrency (`errgroup` + `utils/channel`), Go 1.27 idioms,
+See the skill for concurrency (`errgroup` + `github.com/Chaguar/common/utils/channel`), Go 1.27 idioms,
 service/config/metrics structure, and the full linter cheat sheet.
 
 ### Performance Considerations

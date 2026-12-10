@@ -11,7 +11,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/Chaguar/committer/utils/channel"
+	"github.com/Chaguar/common/utils/channel"
+
 	"github.com/Chaguar/committer/utils/monitoring/promutil"
 )
 

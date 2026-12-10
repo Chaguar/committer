@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/Chaguar/common/utils/retry"
 	"github.com/cockroachdb/errors"
 	"github.com/jackc/pgerrcode"
@@ -23,7 +24,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Chaguar/committer/api/servicepb"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/statedb"
 	"github.com/Chaguar/committer/utils/testdb"
 )

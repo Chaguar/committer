@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/url"
 	"time"
 
 	"github.com/cockroachdb/errors"
@@ -51,7 +52,17 @@ func DataSourceName(d DataSourceNameParams) (string, error) {
 		// and ensures the server hostname matches the certificate.
 		ret += fmt.Sprintf("sslmode=verify-full&sslrootcert=%s", d.TLS.CACertPath)
 	case connection.MutualTLSMode:
-		return "", errors.Newf("unsupportted db tls mode: %s", d.TLS.Mode)
+		if d.TLS.CACertPath == "" {
+			return "", errors.New("database mutual TLS requires ca-cert-path")
+		}
+		if d.TLS.CertPath == "" {
+			return "", errors.New("database mutual TLS requires cert-path")
+		}
+		if d.TLS.KeyPath == "" {
+			return "", errors.New("database mutual TLS requires key-path")
+		}
+		ret += fmt.Sprintf("sslmode=verify-full&sslrootcert=%s&sslcert=%s&sslkey=%s",
+			url.QueryEscape(d.TLS.CACertPath), url.QueryEscape(d.TLS.CertPath), url.QueryEscape(d.TLS.KeyPath))
 	default:
 		return "", errors.Newf("unknown TLS mode: %s (valid modes: %s, %s, %s)",
 			d.TLS.Mode, connection.NoneTLSMode, connection.OneSideTLSMode, connection.MutualTLSMode)

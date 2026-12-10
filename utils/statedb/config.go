@@ -32,6 +32,8 @@ type (
 	TLSConfig struct {
 		Mode       string `mapstructure:"mode"`
 		CACertPath string `mapstructure:"ca-cert-path"`
+		CertPath   string `mapstructure:"cert-path"`
+		KeyPath    string `mapstructure:"key-path"`
 	}
 )
 

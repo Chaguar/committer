@@ -22,6 +22,7 @@ import (
 func TestDataSourceName(t *testing.T) {
 	t.Parallel()
 
+	const dsnPrefix = "postgres://user:pass@localhost:5433/mydb?" //nolint:gosec // G101: fixture credentials.
 	params := DataSourceNameParams{
 		Username:        "user",
 		Password:        "pass",
@@ -29,70 +30,99 @@ func TestDataSourceName(t *testing.T) {
 		EndpointsString: "localhost:5433",
 	}
 
-	tests := []struct {
+	for _, tc := range []struct {
 		name        string
-		modify      func(*DataSourceNameParams)
+		tls         TLSConfig
+		loadBalance bool
 		expectedDSN string
-		expectedErr string
 	}{
 		{
 			name:        "none TLS mode",
-			modify:      func(p *DataSourceNameParams) { p.TLS.Mode = connection.NoneTLSMode },
-			expectedDSN: "postgres://user:pass@localhost:5433/mydb?sslmode=disable",
+			tls:         TLSConfig{Mode: connection.NoneTLSMode},
+			expectedDSN: dsnPrefix + "sslmode=disable",
 		},
 		{
 			name:        "unmentioned TLS mode",
-			modify:      func(p *DataSourceNameParams) { p.TLS.Mode = connection.UnmentionedTLSMode },
-			expectedDSN: "postgres://user:pass@localhost:5433/mydb?sslmode=disable",
+			tls:         TLSConfig{Mode: connection.UnmentionedTLSMode},
+			expectedDSN: dsnPrefix + "sslmode=disable",
 		},
 		{
-			name: "one-side TLS mode",
-			modify: func(p *DataSourceNameParams) {
-				p.TLS.Mode = connection.OneSideTLSMode
-				p.TLS.CACertPath = "/path/to/ca.pem"
+			name:        "one-side TLS mode",
+			tls:         TLSConfig{Mode: connection.OneSideTLSMode, CACertPath: "/path/to/ca.pem"},
+			expectedDSN: dsnPrefix + "sslmode=verify-full&sslrootcert=/path/to/ca.pem",
+		},
+		{
+			name: "mutual TLS mode encodes credential paths and retains load balancing",
+			tls: TLSConfig{
+				Mode:       connection.MutualTLSMode,
+				CACertPath: "/pki/ca & root.pem",
+				CertPath:   "/pki/client#1.crt",
+				KeyPath:    "/pki/client+1.key",
 			},
-			expectedDSN: "postgres://user:pass@localhost:5433/mydb?sslmode=verify-full&sslrootcert=/path/to/ca.pem",
+			loadBalance: true,
+			expectedDSN: dsnPrefix + "sslmode=verify-full" +
+				"&sslrootcert=%2Fpki%2Fca+%26+root.pem&sslcert=%2Fpki%2Fclient%231.crt" +
+				"&sslkey=%2Fpki%2Fclient%2B1.key&load_balance=true",
 		},
 		{
-			name:        "mutual TLS mode returns error",
-			modify:      func(p *DataSourceNameParams) { p.TLS.Mode = connection.MutualTLSMode },
-			expectedErr: "unsupportted db tls mode",
-		},
-		{
-			name:        "unknown TLS mode returns error",
-			modify:      func(p *DataSourceNameParams) { p.TLS.Mode = "bogus" },
-			expectedErr: "unknown TLS mode",
-		},
-		{
-			name: "load balance enabled",
-			modify: func(p *DataSourceNameParams) {
-				p.TLS.Mode = connection.NoneTLSMode
-				p.LoadBalance = true
-			},
-			expectedDSN: "postgres://user:pass@localhost:5433/mydb?sslmode=disable&load_balance=true",
+			name:        "load balance enabled",
+			tls:         TLSConfig{Mode: connection.NoneTLSMode},
+			loadBalance: true,
+			expectedDSN: dsnPrefix + "sslmode=disable&load_balance=true",
 		},
 		{
 			name:        "load balance disabled",
-			modify:      func(p *DataSourceNameParams) { p.TLS.Mode = connection.NoneTLSMode },
-			expectedDSN: "postgres://user:pass@localhost:5433/mydb?sslmode=disable",
+			tls:         TLSConfig{Mode: connection.NoneTLSMode},
+			expectedDSN: dsnPrefix + "sslmode=disable",
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			p := params
-			tt.modify(&p)
+			p.TLS = tc.tls
+			p.LoadBalance = tc.loadBalance
 
 			dsn, err := DataSourceName(p)
-
-			if tt.expectedErr != "" {
-				require.ErrorContains(t, err, tt.expectedErr)
-				return
-			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.expectedDSN, dsn)
+			require.Equal(t, tc.expectedDSN, dsn)
+		})
+	}
+
+	for _, tc := range []struct {
+		name        string
+		tls         TLSConfig
+		expectedErr string
+	}{
+		{
+			name:        "mutual TLS mode requires a CA certificate",
+			tls:         TLSConfig{Mode: connection.MutualTLSMode},
+			expectedErr: "database mutual TLS requires ca-cert-path",
+		},
+		{
+			name:        "mutual TLS mode requires a client certificate",
+			tls:         TLSConfig{Mode: connection.MutualTLSMode, CACertPath: "ca.pem", KeyPath: "client.key"},
+			expectedErr: "database mutual TLS requires cert-path",
+		},
+		{
+			name:        "mutual TLS mode requires a client key",
+			tls:         TLSConfig{Mode: connection.MutualTLSMode, CACertPath: "ca.pem", CertPath: "client.crt"},
+			expectedErr: "database mutual TLS requires key-path",
+		},
+		{
+			name:        "unknown TLS mode returns error",
+			tls:         TLSConfig{Mode: "bogus"},
+			expectedErr: "unknown TLS mode",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := params
+			p.TLS = tc.tls
+
+			_, err := DataSourceName(p)
+			require.ErrorContains(t, err, tc.expectedErr)
 		})
 	}
 }

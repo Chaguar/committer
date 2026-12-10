@@ -68,8 +68,11 @@ func TestBlockStoreAndDelivery(t *testing.T) {
 	require.Zero(t, bs.GetBlockHeight())
 	inputBlock <- blk0
 	ensureAtLeastHeight(t, bs, 1)
-	require.Equal(t, 1, test.GetIntMetricValue(t, metrics.blockHeight))
-	require.Greater(t, test.GetMetricValue(t, metrics.appendBlockToLedgerSeconds), float64(0))
+	// The block store updates its metrics after the ledger append, so they trail the ledger height.
+	test.EventuallyIntMetric(t, 1, metrics.blockHeight, 15*time.Second, 10*time.Millisecond)
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		require.Greater(ct, test.GetMetricValue(ct, metrics.appendBlockToLedgerSeconds), float64(0))
+	}, 15*time.Second, 10*time.Millisecond)
 
 	committerClient := test.NewInsecureClientConfig(&serverConfig.GRPC.Endpoint)
 	receivedBlocksFromLedgerService := delivercommitter.Start(t.Context(), t, committerClient, 0)
@@ -82,7 +85,7 @@ func TestBlockStoreAndDelivery(t *testing.T) {
 	inputBlock <- blk2
 
 	ensureAtLeastHeight(t, bs, 3)
-	require.Equal(t, 3, test.GetIntMetricValue(t, metrics.blockHeight))
+	test.EventuallyIntMetric(t, 3, metrics.blockHeight, 15*time.Second, 10*time.Millisecond)
 	for i := range 3 {
 		blk := <-receivedBlocksFromLedgerService
 		require.Equal(t, uint64(i), blk.Header.Number) //nolint:gosec
@@ -128,7 +131,7 @@ func TestBlockStoreWithoutTxIDIndex(t *testing.T) {
 	inputBlock <- blk0
 	inputBlock <- blk1
 	ensureAtLeastHeight(t, bs, 2)
-	require.Equal(t, 2, test.GetIntMetricValue(t, metrics.blockHeight))
+	test.EventuallyIntMetric(t, 2, metrics.blockHeight, 15*time.Second, 10*time.Millisecond)
 
 	_, err = bs.store.RetrieveBlockByNumber(0)
 	require.NoError(t, err)

@@ -378,7 +378,7 @@ When the sidecar restarts after a crash, it follows a systematic recovery proces
 2. Wait for Coordinator to Become Idle
    ├─► Query: NoPendingTransactionProcessing()
    ├─► Wait until true
-   └─► Ensures all in-flight transactions are processed
+   └─► Ensures admitted work is processed and its result queue is drained
 
 3. Query Coordinator State
    ├─► Call: GetNextBlockNumberToCommit()
@@ -436,8 +436,8 @@ When the sidecar restarts after a crash, it follows a systematic recovery proces
    waitForIdleCoordinator(ctx, coordClient)
    ```
    - Prevents recovery race conditions
-   - Ensures all previously submitted transactions are fully processed
-   - Guarantees complete status information is available
+   - Ensures all admitted transactions are processed and old results are drained
+   - Unfinished blocks are replayed, including transactions not admitted before disconnect
 
 3. **Determine Recovery Point**
    ```go

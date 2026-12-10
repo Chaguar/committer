@@ -9,49 +9,45 @@ package coordinator
 import (
 	"context"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/Chaguar/common/api/committerpb"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Chaguar/committer/api/servicepb"
+	"github.com/Chaguar/committer/utils/channel"
 )
 
-func TestTxStatusQueueCount(t *testing.T) {
+func TestTxStatusQueuePreservesBatchOrder(t *testing.T) {
 	t.Parallel()
 
 	queue := newTxStatusQueue(2)
 	batch1 := txStatusBatch("tx-1", "tx-2")
 	batch2 := txStatusBatch("tx-3", "tx-4", "tx-5")
 
-	require.Zero(t, queue.readyCount())
 	require.Zero(t, queue.len())
 
 	require.True(t, queue.write(t.Context(), batch1))
-	require.Equal(t, int32(2), queue.readyCount())
 	require.Equal(t, 1, queue.len())
 
 	require.True(t, queue.write(t.Context(), batch2))
-	require.Equal(t, int32(5), queue.readyCount())
 	require.Equal(t, 2, queue.len())
 
 	readBatch, ok := queue.read(t.Context())
 	require.True(t, ok)
 	require.Same(t, batch1, readBatch)
-	require.Equal(t, int32(3), queue.readyCount())
 	require.Equal(t, 1, queue.len())
 
 	readBatch, ok = queue.read(t.Context())
 	require.True(t, ok)
 	require.Same(t, batch2, readBatch)
-	require.Zero(t, queue.readyCount())
 	require.Zero(t, queue.len())
 }
 
 func TestTxStatusQueueCanceledContext(t *testing.T) {
 	t.Parallel()
 
-	t.Run("write does not increment", func(t *testing.T) {
+	t.Run("write does not enqueue", func(t *testing.T) {
 		t.Parallel()
 
 		queue := newTxStatusQueue(1)
@@ -59,11 +55,10 @@ func TestTxStatusQueueCanceledContext(t *testing.T) {
 		cancel()
 
 		require.False(t, queue.write(ctx, txStatusBatch("tx-1", "tx-2")))
-		require.Zero(t, queue.readyCount())
 		require.Zero(t, queue.len())
 	})
 
-	t.Run("read does not decrement", func(t *testing.T) {
+	t.Run("read does not dequeue", func(t *testing.T) {
 		t.Parallel()
 
 		queue := newTxStatusQueue(1)
@@ -76,36 +71,36 @@ func TestTxStatusQueueCanceledContext(t *testing.T) {
 		readBatch, ok := queue.read(ctx)
 		require.False(t, ok)
 		require.Nil(t, readBatch)
-		require.Equal(t, int32(2), queue.readyCount())
 		require.Equal(t, 1, queue.len())
 	})
 }
 
-func TestTxStatusQueueCanceledBlockedWriteRollsBackCount(t *testing.T) {
+func TestTxStatusQueueCanceledBlockedWriteDoesNotEnqueue(t *testing.T) {
 	t.Parallel()
 
-	queue := newTxStatusQueue(1)
-	require.True(t, queue.write(t.Context(), txStatusBatch("tx-1")))
+	synctest.Test(t, func(t *testing.T) {
+		queue := newTxStatusQueue(1)
+		first := txStatusBatch("tx-1")
+		require.True(t, queue.write(t.Context(), first))
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan bool, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		result := channel.Make[bool](t.Context(), 1)
+		go func() {
+			result.Write(queue.write(ctx, txStatusBatch("tx-2", "tx-3")))
+		}()
 
-	// The second write blocks because the queue is full. Its statuses are counted
-	// before enqueueing so a reader cannot decrement before the writer increments.
-	// Canceling the context should roll that provisional count back.
-	go func() {
-		done <- queue.write(ctx, txStatusBatch("tx-2", "tx-3"))
-	}()
-
-	require.Eventually(t, func() bool {
-		return queue.readyCount() == 3 && queue.len() == 1
-	}, time.Second, 10*time.Millisecond)
-
-	cancel()
-	require.False(t, <-done)
-	require.Equal(t, int32(1), queue.readyCount())
-	require.Equal(t, 1, queue.len())
+		// Keep the queue full until the second writer has blocked.
+		synctest.Wait()
+		cancel()
+		written, ok := result.Read()
+		require.True(t, ok)
+		require.False(t, written)
+		batch, ok := queue.read(t.Context())
+		require.True(t, ok)
+		require.Same(t, first, batch)
+		require.Zero(t, queue.len())
+	})
 }
 
 func TestTxStatusQueueDrain(t *testing.T) {
@@ -116,7 +111,6 @@ func TestTxStatusQueueDrain(t *testing.T) {
 
 		queue := newTxStatusQueue(2)
 		require.Zero(t, queue.drain())
-		require.Zero(t, queue.readyCount())
 		require.Zero(t, queue.len())
 	})
 
@@ -126,11 +120,10 @@ func TestTxStatusQueueDrain(t *testing.T) {
 		queue := newTxStatusQueue(2)
 		require.True(t, queue.write(t.Context(), txStatusBatch("tx-1", "tx-2")))
 		require.True(t, queue.write(t.Context(), txStatusBatch("tx-3", "tx-4", "tx-5")))
-		require.Equal(t, int32(5), queue.readyCount())
 		require.Equal(t, 2, queue.len())
 
 		require.Equal(t, int32(5), queue.drain())
-		require.Zero(t, queue.readyCount())
+
 		require.Zero(t, queue.len())
 
 		// Draining again is a no-op.

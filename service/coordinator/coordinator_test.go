@@ -15,11 +15,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Chaguar/common/api/applicationpb"
@@ -374,7 +376,7 @@ func TestNoPendingTransactionProcessing(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, idle.GetValue())
 	require.Equal(t, int32(2), env.coordinator.numTxsInProgress.Load())
-	require.Zero(t, env.coordinator.queues.vcServiceToCoordinatorTxStatus.readyCount())
+	require.Zero(t, env.coordinator.queues.vcServiceToCoordinatorTxStatus.len())
 }
 
 // TestNoPendingTransactionProcessingDrainsWhenStreamInactive reproduces the
@@ -382,7 +384,7 @@ func TestNoPendingTransactionProcessing(t *testing.T) {
 // keeps producing statuses into the bounded vcServiceToCoordinatorTxStatus queue,
 // but sendTxStatus (its only drainer) is gone with the stream. If the number of
 // in-flight transactions exceeds the queue capacity, the VC writers block on the
-// full queue, readyCount can never catch up to numTxsInProgress, and the idle
+// full queue, so the coordinator never finishes reporting results and the idle
 // handshake never completes. NoPendingTransactionProcessing must therefore drain
 // the queue on each call so the VC keeps making progress and the coordinator
 // eventually reports idle. Without the drain, the polling loop below never
@@ -420,7 +422,59 @@ func TestNoPendingTransactionProcessingDrainsWhenStreamInactive(t *testing.T) {
 
 	wg.Wait()
 	require.Zero(t, c.numTxsInProgress.Load())
-	require.Zero(t, c.queues.vcServiceToCoordinatorTxStatus.readyCount())
+	require.Zero(t, c.queues.vcServiceToCoordinatorTxStatus.len())
+}
+
+func TestNoPendingTransactionProcessingDoesNotLeaveQueuedResults(t *testing.T) {
+	t.Parallel()
+
+	queue := newTxStatusQueue(1) // Draining the first result makes room for the racing result.
+	c := &Service{
+		queues:           &channels{vcServiceToCoordinatorTxStatus: queue},
+		numTxsInProgress: &atomic.Int32{},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	g, gCtx := errgroup.WithContext(ctx)
+	start := channel.Make[struct{}](gCtx, 0)
+	written := channel.Make[struct{}](gCtx, 0)
+	first := txStatusBatch("first")
+	second := txStatusBatch("second")
+
+	// Repeat without sleeps to exercise publication between the drain and the idle decision.
+	const attempts = 100_000
+	g.Go(func() error {
+		for range attempts {
+			if _, ok := start.Read(); !ok || !queue.write(gCtx, second) || !written.Write(struct{}{}) {
+				return gCtx.Err()
+			}
+		}
+		return nil
+	})
+	t.Cleanup(func() {
+		cancel()
+		_ = g.Wait()
+	})
+
+	for range attempts {
+		c.numTxsInProgress.Store(2)
+		require.True(t, queue.write(gCtx, first))
+		require.True(t, start.Write(struct{}{}))
+
+		idle, err := c.NoPendingTransactionProcessing(gCtx, nil)
+		require.NoError(t, err)
+		_, ok := written.Read()
+		require.True(t, ok)
+		if idle.GetValue() {
+			require.Zero(t, queue.len(), "idle must not leave a result for the next stream")
+			continue
+		}
+
+		idle, err = c.NoPendingTransactionProcessing(gCtx, nil)
+		require.NoError(t, err)
+		require.True(t, idle.GetValue(), "idle must be reported after the final result is drained")
+	}
+	require.NoError(t, g.Wait())
 }
 
 func TestCoordinatorServiceDependentOrderedTxs(t *testing.T) {
@@ -928,6 +982,113 @@ func TestCoordinatorStreamFailureWithSidecar(t *testing.T) {
 	env.requireStatus(ctx, t, []*committerpb.TxStatus{
 		committerpb.NewTxStatus(committerpb.Status_COMMITTED, "tx2", 2, 0),
 	}, nil)
+}
+
+func TestCoordinatorDisconnectDuringAdmission(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		graphTx int
+	}{
+		{name: "blocked graph chunk", graphTx: 2},
+		{name: "blocked preliminary rejects", graphTx: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				c := NewCoordinatorService(&Config{
+					DependencyGraph: &DependencyGraphConfig{
+						NumOfLocalDepConstructors: 1,
+						WaitingTxsLimit:           4,
+						ChunkSize:                 1,
+					},
+					ChannelBufferSizePerGoroutine: 1,
+				})
+				q := c.queues
+				// Leave the preliminary-reject queue unbuffered, but allow VC status to queue while disconnected.
+				q.vcServiceToCoordinatorTxStatus = newTxStatusQueue(1)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				received, statuses := makeTestBlock(tc.graphTx)
+				received.Rejected = []*committerpb.TxStatus{
+					committerpb.NewTxStatus(
+						committerpb.Status_MALFORMED_UNSUPPORTED_ENVELOPE_PAYLOAD, "rejected", 0, 2,
+					),
+				}
+				first := &admissionTestStream{ctx: ctx, batch: received}
+
+				// Step 1: Cancel after one graph chunk fits and the next handoff blocks.
+				t.Log("Step 1: Disconnect with a queue write blocked")
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					_ = c.BlockProcessing(first)
+				}()
+				synctest.Wait()
+				require.Len(t, q.coordinatorToDepGraphTxs, 1)
+				cancel()
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Fatal("stream must release its lock after cancellation")
+				}
+
+				// Step 2: Run the real graph and simulate completion of its output at the VC boundary.
+				t.Log("Step 2: Complete the admitted chunk and check idle")
+				graphCtx, stopGraph := context.WithCancel(t.Context())
+				defer stopGraph()
+				go c.dependencyMgr.Run(graphCtx)
+				graphOutput := channel.NewReader(graphCtx, q.depGraphToSigVerifierFreeTxs)
+				admitted, ok := graphOutput.ReadWithTimeout(time.Second)
+				require.True(t, ok)
+				require.Len(t, admitted, 1)
+				txID := received.Txs[0].Ref.TxId
+				require.Equal(t, txID, admitted[0].VCTx.Ref.TxId)
+				feedback := channel.NewWriter(graphCtx, q.vcServiceToDepGraphValidatedTxs)
+				require.True(t, feedback.WriteWithTimeout(admitted, time.Second))
+				require.True(t, q.vcServiceToCoordinatorTxStatus.write(graphCtx, &servicepb.TxStatusBatch{
+					TxResult: servicepb.NewTxResults(statuses[:1]),
+				}))
+				idle, err := c.NoPendingTransactionProcessing(t.Context(), nil)
+				require.NoError(t, err)
+				require.True(t, idle.GetValue(), "no unadmitted work should remain counted")
+
+				// Step 3: Reconnect and require the same graph to accept the next batch in sequence.
+				t.Log("Step 3: Reconnect and verify graph progress")
+				reconnectCtx, disconnect := context.WithCancel(t.Context())
+				defer disconnect()
+				next, _ := makeTestBlock(1)
+				next.Txs[0].Ref.TxId = "after-reconnect"
+				second := &admissionTestStream{ctx: reconnectCtx, batch: next}
+				go func() { _ = c.BlockProcessing(second) }()
+				forwarded, ok := graphOutput.ReadWithTimeout(time.Second)
+				require.True(t, ok, "graph must not wait for the ID of a canceled enqueue")
+				require.Len(t, forwarded, 1)
+				require.Equal(t, "after-reconnect", forwarded[0].VCTx.Ref.TxId)
+			})
+		})
+	}
+}
+
+type admissionTestStream struct {
+	servicepb.Coordinator_BlockProcessingServer
+	ctx   context.Context //nolint:containedctx // Mirrors the context held by a gRPC stream.
+	batch *servicepb.CoordinatorBatch
+}
+
+func (s *admissionTestStream) Context() context.Context {
+	return s.ctx
+}
+
+func (s *admissionTestStream) Recv() (*servicepb.CoordinatorBatch, error) {
+	if batch := s.batch; batch != nil {
+		s.batch = nil
+		return batch, nil
+	}
+	<-s.ctx.Done()
+	return nil, s.ctx.Err()
 }
 
 func (e *coordinatorTestEnv) requireStatus(

@@ -106,7 +106,7 @@ func TestDeleteCloneCMD(t *testing.T) {
 
 	conn := testdb.PrepareTestEnv(t)
 	dbConfig := &statedb.Config{
-		Endpoints: conn.Endpoints, Username: conn.User, Password: conn.Password,
+		Endpoints: conn.Endpoints, Username: conn.User, Password: statedb.Secret(conn.Password),
 		Database: conn.Database, MaxConnections: 1, TLS: conn.TLS, Retry: testdb.DefaultRetry,
 	}
 	require.NoError(t, statedb.SetupSystemTablesAndNamespaces(t.Context(), dbConfig))

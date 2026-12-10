@@ -147,3 +147,24 @@ detect and respect the cancellation signal, perform any necessary cleanup, and e
 By consistently using this helper package for inter-task communication instead of raw Go channels, 
 we ensure that our system never hangs on channel operations during shutdown and that all goroutines 
 managed by the `errgroup` can terminate reliably when required.
+
+### Exception: dispatching fresh work and retries
+
+The Coordinator's [dispatcher](/service/coordinator/tx_dispatcher.go) accepts fresh work and retry
+handoffs separately, then sends both through one bounded work channel. If a stream fails while that
+channel is full, writing recovered transactions directly back to it can deadlock: the only endpoint
+worker may be waiting to finish recovery before reconnecting, but only that worker can drain the
+channel after reconnecting.
+
+The retry handoff is an unbuffered channel to the existing ingress goroutine, not a second worker
+queue. The dispatcher uses a multi-way `select` so it can accept a retry and hold it pending even
+when no worker can receive it yet. A separate bounded retry channel alone would only postpone the
+same problem if it filled. Once the dispatcher accepts the batch, the failed worker can reconnect
+without waiting for replay; a healthy worker can also take the batch when it reaches the shared
+work channel.
+
+While a batch is pending, the dispatcher pauses fresh input to preserve upstream backpressure but
+keeps accepting retries. Retries contain already in-flight transactions, not new admissions, and
+join pending work in arrival order rather than jumping ahead of queued work. The dispatcher selects
+on manager cancellation; workers still use `channel.Reader` for their single input and
+`channel.Writer` for retry handoffs.

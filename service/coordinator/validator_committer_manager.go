@@ -79,13 +79,11 @@ func (vcm *validatorCommitterManager) run(ctx context.Context) error {
 
 	g, eCtx := errgroup.WithContext(ctx)
 
-	txBatchQueue := channel.NewReaderWriter(eCtx,
-		make(chan dependencygraph.TxNodeBatch, cap(c.incomingTxsForValidationCommit)))
+	work := make(chan dispatchedTxBatch, cap(c.incomingTxsForValidationCommit))
+	retries := make(chan dependencygraph.TxNodeBatch)
+	retryWriter := channel.NewWriter(eCtx, retries)
 	g.Go(func() error {
-		ingestIncomingTxsToInternalQueue(
-			channel.NewReader(eCtx, c.incomingTxsForValidationCommit),
-			txBatchQueue,
-		)
+		dispatchTxBatches(eCtx, c.incomingTxsForValidationCommit, retries, work)
 		return nil
 	})
 
@@ -104,10 +102,10 @@ func (vcm *validatorCommitterManager) run(ctx context.Context) error {
 
 		g.Go(func() error {
 			return retry.Sustain(eCtx, vcm.config.clientConfig.Retry, func() (err error) {
-				defer vc.recoverPendingTransactions(txBatchQueue)
+				defer vc.recoverPendingTransactions(retryWriter)
 				return vc.sendTransactionsAndForwardStatus(
 					eCtx,
-					txBatchQueue,
+					channel.NewReader(eCtx, work),
 					channel.NewWriter(eCtx, c.outgoingValidatedTxsNode),
 					c.outgoingTxsStatus,
 				)
@@ -129,7 +127,7 @@ func newValidatorCommitter(conn *grpc.ClientConn, metrics *perfMetrics, policyMg
 
 func (vc *validatorCommitter) sendTransactionsAndForwardStatus(
 	ctx context.Context,
-	inputTxBatch channel.ReaderWriter[dependencygraph.TxNodeBatch],
+	inputTxBatch channel.Reader[dispatchedTxBatch],
 	outputValidatedTxsNode channel.Writer[dependencygraph.TxNodeBatch],
 	outputTxsStatus *txStatusQueue,
 ) error {
@@ -172,15 +170,16 @@ func (vc *validatorCommitter) sendTransactionsAndForwardStatus(
 
 func (vc *validatorCommitter) sendTransactionsToVCService(
 	stream servicepb.ValidationAndCommitService_StartValidateAndCommitStreamClient,
-	inputTxsNode channel.Reader[dependencygraph.TxNodeBatch],
+	inputTxsNode channel.Reader[dispatchedTxBatch],
 ) error {
 	firstBatch := true
 	for {
-		txsNode, ok := inputTxsNode.Read()
+		batch, ok := inputTxsNode.Read()
 		if !ok {
 			return errors.Wrap(inputTxsNode.Context().Err(), "context ended")
 		}
 
+		txsNode := batch.nodes
 		logger.Debugf("New TX node came from dependency graph manager to vc manager")
 		if len(txsNode) == 0 {
 			continue
@@ -192,7 +191,8 @@ func (vc *validatorCommitter) sendTransactionsToVCService(
 			txBatch[i] = txNode.VCTx
 		}
 
-		if firstBatch {
+		// Recovered batches can span blocks even on an already active stream.
+		if firstBatch || batch.replay {
 			if err := splitAndSendToVC(stream, txBatch); err != nil {
 				return err
 			}
@@ -217,9 +217,7 @@ func splitAndSendToVC(
 	for _, tx := range txBatch {
 		rBatch, ok := blkToBatch[tx.Ref.BlockNum]
 		if !ok {
-			rBatch = &servicepb.VcBatch{
-				Transactions: make([]*servicepb.VcTx, 0, len(txBatch)),
-			}
+			rBatch = &servicepb.VcBatch{}
 			blkToBatch[tx.Ref.BlockNum] = rBatch
 		}
 
@@ -306,8 +304,7 @@ func (vc *validatorCommitter) receiveStatusAndForwardToOutput(
 	}
 }
 
-func (vc *validatorCommitter) recoverPendingTransactions(inputTxsNode channel.Writer[dependencygraph.TxNodeBatch],
-) {
+func (vc *validatorCommitter) recoverPendingTransactions(retries channel.Writer[dependencygraph.TxNodeBatch]) {
 	pendingTxs := slices.Collect(vc.txBeingValidated.IterValues())
 	vc.txBeingValidated.Clear()
 
@@ -315,8 +312,9 @@ func (vc *validatorCommitter) recoverPendingTransactions(inputTxsNode channel.Wr
 		return
 	}
 
-	promutil.AddToCounter(vc.metrics.vcs.retriedTotal, len(pendingTxs))
-	inputTxsNode.Write(pendingTxs)
+	if retries.Write(pendingTxs) {
+		promutil.AddToCounter(vc.metrics.vcs.retriedTotal, len(pendingTxs))
+	}
 }
 
 // checkpointNodeToRelease removes the checkpoint's tracked node for the caller to release.

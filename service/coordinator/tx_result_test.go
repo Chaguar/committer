@@ -93,10 +93,12 @@ func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T
 	currentVC := newValidatorCommitter(nil, metrics, newPolicyManager())
 	cp := &dependencygraph.TransactionNode{VCTx: &servicepb.VcTx{Ref: committerpb.NewTxRef("checkpoint", 10, 0)}}
 	oldVC.addTxsBeingValidated(dependencygraph.TxNodeBatch{cp})
-	requeued := make(chan dependencygraph.TxNodeBatch, 1)
-	oldVC.recoverPendingTransactions(channel.NewWriter(ctx, requeued))
-	require.Len(t, requeued, 1)
-	currentVC.addTxsBeingValidated(<-requeued)
+	retries := make(chan dependencygraph.TxNodeBatch, 1)
+	oldVC.recoverPendingTransactions(channel.NewWriter(ctx, retries))
+	require.Len(t, retries, 1)
+	requeued := <-retries
+	require.Equal(t, dependencygraph.TxNodeBatch{cp}, requeued)
+	currentVC.addTxsBeingValidated(requeued)
 
 	nodes := make(chan dependencygraph.TxNodeBatch, 2)
 	statuses := newTxStatusQueue(4)

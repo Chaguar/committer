@@ -10,6 +10,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Chaguar/common/api/applicationpb"
@@ -390,7 +391,7 @@ func TestRelayCheckpointFeedbackReleasesOnlyTrackedSlot(t *testing.T) {
 	}}
 
 	err = r.processStatusBatch(t.Context(), statusBatch)
-	require.ErrorIs(t, err, retry.ErrBackOff)
+	require.ErrorIs(t, err, errCheckpointHeld)
 	require.ErrorContains(t, err, txIDs[2])
 	require.Equal(t, int64(limit), r.waitingTxsSlots.Load(t))
 	test.RequireIntMetricValue(t, 0, r.metrics.waitingTransactionsQueueSize)
@@ -926,7 +927,26 @@ func createBlockForTest(t *testing.T, number uint64, preBlockHash []byte) (*comm
 	}, [3]string{tx1.Id, tx2.Id, tx3.Id}
 }
 
-// TestRelayCheckpointGate checks that HOLD returns a retryable error and HALT does not.
+func TestRelayCheckpointHoldInterruptedByCancellation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRelay(time.Second, testCheckpointHoldRetryInterval, TxParsingConfig{},
+			newPerformanceMetrics(newQueues(10)))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			synctest.Wait()
+			cancel()
+		}()
+
+		err := r.processCheckpointFeedback(ctx, &servicepb.CheckpointFeedback{
+			Signal: servicepb.CheckpointFeedback_HOLD,
+		})
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+// TestRelayCheckpointGate checks that HOLD restarts the session and HALT does not.
 // The error determines whether the sidecar restarts the session or stops.
 func TestRelayCheckpointGate(t *testing.T) {
 	t.Parallel()
@@ -945,7 +965,7 @@ func TestRelayCheckpointGate(t *testing.T) {
 			Ref:                 &committerpb.TxRef{BlockNum: 7, TxNum: 0, TxId: "cp-hold-tx"},
 			SnapshotBlockNumber: 42,
 		},
-		wantErr:   retry.ErrBackOff,
+		wantErr:   errCheckpointHeld,
 		wantInErr: "cp-hold-tx",
 		// The gauge must stay held after the wait ends because the checkpoint is still pending.
 		wantGauge: checkpointGateHeld,
@@ -973,6 +993,7 @@ func TestRelayCheckpointGate(t *testing.T) {
 
 			err := relayService.processCheckpointFeedback(t.Context(), tc.feedback)
 			require.ErrorIs(t, err, tc.wantErr)
+			require.NotErrorIs(t, err, retry.ErrBackOff)
 			require.ErrorContains(t, err, tc.wantInErr)
 
 			test.RequireIntMetricValue(t, int(tc.wantGauge), m.checkpointFeedbackState)

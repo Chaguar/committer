@@ -188,10 +188,11 @@ func readAndWriteKeys(txNamespaces []*applicationpb.TxNamespace) readWriteKeys {
 		// waits for that block to comnitted before sending new transactions. Therefore, we do not need to
 		// track dependencies between meta-namespace and configuration transactions.
 		//
-		// For example, a TX can write balance in ns1, read ns1's policy in _meta, and update
-		// ns2's policy in _meta. The explicit policy read and the automatic read for ns1 both
-		// target (_meta, ns1). The ns2 policy update is a separate read-write of (_meta, ns2).
-		// Keep only the explicit read so the detector does not remove this TX twice for the same key.
+		// The sidecar rejects duplicate keys in the submitted transaction. It still
+		// allows a transaction to write data in ns1, read ns1's policy, and update
+		// ns2's policy. The graph normally adds a read of ns1's policy to order
+		// data writes against policy changes. If the transaction already reads
+		// (_meta, ns1), skip the extra read so the graph tracks that key only once.
 		_, alreadyReadsPolicy := explicitMetaReads[ns.NsId]
 		if !alreadyReadsPolicy && !committerpb.IsSystemNamespace(ns.NsId) {
 			readOnlyKeys = append(readOnlyKeys, constructCompositeKey(committerpb.MetaNamespaceID, []byte(ns.NsId)))

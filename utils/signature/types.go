@@ -35,6 +35,8 @@ const (
 	Bls Scheme = "BLS"
 	// Eddsa use the EDDSA scheme.
 	Eddsa Scheme = "EDDSA"
+	// Mldsa uses pure ML-DSA.
+	Mldsa Scheme = "ML-DSA"
 )
 
 var (
@@ -42,10 +44,10 @@ var (
 	ErrSignatureMismatch = errors.New("signature mismatch")
 	// AllSchemes all the supported scheme.
 	AllSchemes = []Scheme{
-		NoScheme, Ecdsa, Bls, Eddsa,
+		NoScheme, Ecdsa, Bls, Eddsa, Mldsa,
 	}
 	// AllRealSchemes all supported real scheme (excluding NoScheme).
 	AllRealSchemes = []Scheme{
-		Ecdsa, Bls, Eddsa,
+		Ecdsa, Bls, Eddsa, Mldsa,
 	}
 )

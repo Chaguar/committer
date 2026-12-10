@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-YUGA_IMAGE="yugabytedb/yugabyte:2025.2.0.1-b1"
+YUGA_IMAGE="yugabytedb/yugabyte:2025.2.9.0-b87"
 YUGA_CONTAINER="sc_test_yugabyte"
 
 echo "Downloading YugabyteDB"

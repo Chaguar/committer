@@ -33,6 +33,8 @@ Actual requirements should be validated through benchmarking with your workload 
 
 The following topology is a reference starting point based on micro-benchmarks, not a prescription. Adjust based on benchmarking with your actual workload.
 
+For a deployment of about 500,000 tx/s, see [A Starting Point for Large Deployments](performance-tuning.md#11-a-starting-point-for-large-deployments) in the Performance Tuning Guide.
+
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │                       Ordering Service                       │
@@ -171,14 +173,15 @@ Start the database cluster first and wait for it to be healthy before starting a
    - This is a one-time administrative operation that must be performed before booting the committer for the first time
    - The command is safe to run multiple times
 
-3. **Provision a YugabyteDB PITR snapshot schedule (required for state snapshots)**
+3. **Provision a YugabyteDB Point-in-Time Recovery (PITR) snapshot schedule — required for state snapshots**
 
    State snapshots create a native database clone via `CREATE DATABASE ... TEMPLATE`.
-   On YugabyteDB, cloning is built on Point-in-Time Recovery and **fails without a
+   On YugabyteDB, cloning uses PITR and **fails without a
    pre-existing snapshot schedule** on the state database (error: `Could not find
    snapshot schedule for namespace <db>`) — this applies even to as-of-now clones.
-   **Without this schedule, snapshots cannot be created.** PostgreSQL deployments do
-   not need this step.
+   In YugabyteDB 2025.2.9, an existing schedule with no snapshots fails with
+   `No snapshots have been created for schedule <schedule-id>`. PostgreSQL
+   deployments do not need this step.
 
    The schedule can only be created with the `yb-admin` CLI (no YSQL statement exists),
    so it is an operator provisioning step performed once against the state database:
@@ -186,6 +189,11 @@ Start the database cluster first and wait for it to be healthy before starting a
    yb-admin --master_addresses <ip1:7100,ip2:7100,ip3:7100> \
      create_snapshot_schedule <interval-minutes> <retention-minutes> ysql.<database>
    ```
+
+   Before submitting snapshot transactions, use `yb-admin list_snapshot_schedules
+   <schedule-id>` to get the scheduled snapshot IDs and `yb-admin list_snapshots`
+   to verify that one of those IDs is `COMPLETE`. Use the same master addresses
+   as for schedule creation.
 
    **Keep the interval and retention as short as your operations allow.** The committer
    needs the schedule only to enable cloning, not for a recovery window. Retention is the

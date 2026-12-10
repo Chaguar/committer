@@ -185,23 +185,22 @@ func NewDatabaseTestEnvFromConnection(t *testing.T, cs *testdb.Connection, loadB
 }
 
 // CountStatus returns the number of transactions with a given tx status.
-func (env *DatabaseTestEnv) CountStatus(t *testing.T, status committerpb.Status) int {
+func (env *DatabaseTestEnv) CountStatus(ctx context.Context, t test.TestingT, status committerpb.Status) int {
 	t.Helper()
-	return env.getRowCount(t, fmt.Sprintf("SELECT count(*) FROM tx_status WHERE status = %d", status))
+	return env.getRowCount(ctx, t, fmt.Sprintf("SELECT count(*) FROM tx_status WHERE status = %d", status))
 }
 
 // CountAlternateStatus returns the number of transactions not with a given tx status.
 func (env *DatabaseTestEnv) CountAlternateStatus(t *testing.T, status committerpb.Status) int {
 	t.Helper()
-	return env.getRowCount(t, fmt.Sprintf("SELECT count(*) FROM tx_status WHERE status != %d", status))
+	return env.getRowCount(t.Context(), t, fmt.Sprintf("SELECT count(*) FROM tx_status WHERE status != %d", status))
 }
 
-// queryRow execute a single-row query and return the result.
-func (env *DatabaseTestEnv) getRowCount(t *testing.T, query string) int {
+func (env *DatabaseTestEnv) getRowCount(ctx context.Context, t test.TestingT, query string) int {
 	t.Helper()
-	count, err := retry.ExecuteWithResult(t.Context(), env.DB.retryProfile, func() (int, error) {
+	count, err := retry.ExecuteWithResult(ctx, env.DB.retryProfile, func() (int, error) {
 		var count int
-		row := env.DB.pool.QueryRow(t.Context(), query)
+		row := env.DB.pool.QueryRow(ctx, query)
 		return count, row.Scan(&count)
 	})
 	require.NoError(t, err)

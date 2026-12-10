@@ -423,7 +423,8 @@ duplicate-reuse behavior.
 > database cloning is built on Point-in-Time Recovery: `CREATE DATABASE ... TEMPLATE`
 > fails with `Could not find snapshot schedule for namespace <db>` unless a snapshot
 > schedule already exists on the source database — this holds even for as-of-now
-> clones (no `AS OF`). **Without a snapshot schedule, snapshots cannot be created.**
+> clones (no `AS OF`). The schedule must also contain at least one completed
+> PITR snapshot before it can be used for cloning.
 >
 > The schedule can only be created with the `yb-admin` CLI (there is no YSQL/SQL
 > statement for it), so it is an out-of-band operator provisioning step, not something
@@ -482,8 +483,9 @@ The drop and the record update cannot be one atomic transaction: PostgreSQL does
 name, and only if the locked record still has the status it checked. If the command stops
 between the two steps, the record still names the deleted database; running it again uses
 `DROP DATABASE IF EXISTS`, then clears the name. Clearing the name before dropping would risk
-leaving a database that no record names. A failed or interrupted run leaves an unknown
-outcome, and the operator should run the command again.
+leaving a database that no record names. The command automatically retries the drop on
+SQLSTATE `40001` (serialization failure), using `database.retry` within the command
+`--timeout`. If the command still fails or is interrupted, rerun it with `--tx-id`.
 
 ## 6. gRPC Service API
 
@@ -554,3 +556,13 @@ any transaction batches for which it has not received a final `TransactionsStatu
 4.  **Resume Operation:** Once the Coordinator has re-sent any necessary batches and they have been processed idempotently, the system seamlessly resumes normal operation.
 
 Snapshot hashing is not part of VC recovery at all: it belongs to the separate, single-instance [snapshot hasher](snapshot-hasher.md). The VC's only duty is to make the `_snapshot` record durable atomically with its clone; that service polls the latest snapshot record and hashes any record that still needs it, so a snapshot committed by a VC that then crashed is picked up on a later poll with no VC involvement.
+
+## Blind-write version feedback
+
+VC gives each blind write the key's version right after the write (zero for a new key, otherwise the current version plus one), for nil and empty values alike. It returns these versions only after a successful fresh commit, never for failed attempts or invalid transactions.
+
+Each `servicepb.TxResult` contains the transaction status and its blind-write versions, grouped by namespace. These results are sent together in `TxStatusBatch.tx_result`. Sidecar calculates regular-write versions from the original transaction. `GetTransactionsStatus` returns statuses only, without blind-write versions.
+
+When the Coordinator resubmits a transaction with the same transaction ID, block number, and transaction position, VC returns its stored status without blind-write versions. Historical assigned versions are not persisted, and the current state may already reflect later transactions. This also applies to replay after a Coordinator restart: the Sidecar recovery watermark is updated periodically, so already-committed transactions can be resubmitted. VC does not modify state when returning the saved status. Stored aborted statuses and duplicate transactions at a different height also carry no blind-write versions.
+
+This feature does not change database tables, columns, stored procedures, or stored transaction statuses. Blind-write versions are kept only in memory.

@@ -412,7 +412,8 @@ instead. An abort-valued checkpoint emits no HOLD/HALT: it attests to no digest 
 or rejected through transaction statuses. A digest checkpoint for an aborted snapshot is rejected,
 never held indefinitely. See [validator-committer.md](validator-committer.md), Task 2 step **e**.
 
-The sidecar handles feedback in `processCheckpointFeedback`:
+The sidecar acts on feedback only when its block number, transaction position, and transaction ID match a transaction
+tracked by the current relay session. Otherwise it ignores the feedback and still processes ordinary results in the batch.
 
 | Signal | Meaning | Sidecar action |
 |--------|---------|----------------|
@@ -432,8 +433,9 @@ There is no retry limit for `HOLD`. A slow hasher must not cause the sidecar to 
 permanently. Operators can monitor repeated holds with the [checkpoint metrics](metrics_reference.md#sidecar-metrics).
 
 **Coordinator handling.** A held or halted checkpoint has no transaction status. The coordinator forwards its feedback
-even if the batch contains no statuses. It also releases the checkpoint's dependency-graph node so a retry does not
-wait on the old node. See [coordinator.md](coordinator.md#step-5-status-aggregation-and-feedback-loop).
+only if the responding VC worker still tracks that checkpoint, even if the batch contains no statuses. It also releases
+the checkpoint's dependency-graph node so a retry does not wait on the old node.
+See [coordinator.md](coordinator.md#step-5-status-aggregation-and-feedback-loop).
 
 **Monitoring.** The `sidecar_relay_checkpoint_feedback_state` gauge stays at `1` across hold retries. It returns to `0` when a status batch arrives without feedback, not
 when the wait ends. A `HALT` stops processing, so the gauge stays at `2` for the rest of the process.
@@ -651,3 +653,13 @@ When the Sidecar restarts after a failure, it follows these steps:
 
 When a sidecar fails and restarts, the client should assume that no state is persisted at the sidecar and,
 therefore, needs to resubmit the transaction IDs of interest for which it has not yet received a status update.
+
+## Committed write versions
+
+`StreamBlocks` includes `TxEvent.committed_write_versions` when `include_read_write_sets` is true and the transaction status is `COMMITTED`. Namespace and status filters apply to them as well. Each entry contains a key and its committed version. Match these entries to the original transaction writes using the namespace ID and key. Do not match them by list position.
+
+Each version is the key's version right after this transaction's write: zero for a new key, otherwise the previous version plus one. Sidecar derives read-write versions from the transaction and takes blind-write versions from VC. Events for invalid or rejected transactions carry no versions.
+
+Sidecar pairs each VC result with its transaction by transaction ID, block number, and transaction position. It appends derived regular-write versions to the reported blind-write versions within matching namespaces.
+
+After a Coordinator restart, replayed already-committed transactions may have no blind-write versions. Sidecar still derives regular-write versions from the original committed transaction, but omits blind-write keys that have no reported version. For each such write, consumers must treat its version as unknown and invalidate any previously cached version for that key; query current state when an exact value/version pair is required. The current database version is not a substitute for the version assigned to a historical write.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/tools/cryptogen"
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
 	"github.com/stretchr/testify/assert"
@@ -57,13 +58,14 @@ type (
 		DBEnv      *vc.DatabaseTestEnv
 		OrdererEnv *mock.OrdererTestEnv
 
-		OrdererStream       adapters.Broadcaster
-		CoordinatorClient   servicepb.CoordinatorClient
-		QueryServiceClient  committerpb.QueryServiceClient
-		SidecarClientConfig *connection.ClientConfig
-		NotifyClient        committerpb.SidecarServiceClient
-		NotifyStream        committerpb.SidecarService_OpenNotificationStreamClient
-		StreamBlocksStream  committerpb.SidecarService_StreamBlocksClient
+		OrdererStream        adapters.Broadcaster
+		CoordinatorClient    servicepb.CoordinatorClient
+		QueryServiceClient   committerpb.QueryServiceClient
+		SidecarClientConfig  *connection.ClientConfig
+		NotifyClient         committerpb.SidecarServiceClient
+		NotifyStream         committerpb.SidecarService_OpenNotificationStreamClient
+		StreamBlocksStream   committerpb.SidecarService_StreamBlocksClient
+		LastStreamBlockEvent *committerpb.BlockEvent
 
 		CommittedBlock          chan *common.Block
 		TxBuilder               *workload.TxBuilder
@@ -81,11 +83,15 @@ type (
 		BlockSize         uint64
 		BlockTimeout      time.Duration
 		LoadgenBlockLimit uint64
+		// StreamBlocksRequest selects optional content for the test subscription.
+		StreamBlocksRequest *committerpb.StreamBlocksRequest
 
 		// DBConnection configures the runtime to operate with a custom database connection.
 		DBConnection *testdb.Connection
-		// TLS configures the secure level between the components: none | tls | mtls
+		// TLSMode configures transport security between components: none | tls | mtls.
 		TLSMode string
+		// SignatureScheme selects the keys for TLS, channel MSPs, and raw namespace policies. Defaults to ECDSA.
+		SignatureScheme signature.Scheme
 		// CrashTest is true to indicate a service crash is expected, and not a failure.
 		CrashTest bool
 		// RateLimit configures rate limiting for services that support it (query, sidecar).
@@ -175,7 +181,16 @@ func NewRuntime(t *testing.T, conf *Config) *CommitterRuntime {
 	}
 
 	t.Log("create TLS manager and clients certificate")
-	credFactory := test.NewCredentialsFactory(t)
+	keyAlgorithm := cryptogen.ECDSA
+	switch conf.SignatureScheme {
+	case "", signature.Ecdsa:
+		conf.SignatureScheme = signature.Ecdsa
+	case signature.Mldsa:
+		keyAlgorithm = cryptogen.MLDSA65
+	default:
+		t.Fatalf("unsupported integration signature scheme %q", conf.SignatureScheme)
+	}
+	credFactory := test.NewCredentialsFactory(t, keyAlgorithm)
 	clientTLS, _ := credFactory.CreateClientCredentials(t, conf.TLSMode)
 	ordererServiceTLS, _ := credFactory.CreateServerCredentials(t, conf.TLSMode, "127.0.0.1")
 
@@ -189,6 +204,7 @@ func NewRuntime(t *testing.T, conf *Config) *CommitterRuntime {
 		ServerPerID:           2,
 		PeerOrganizationCount: max(2, conf.PeerOrganizationCount),
 		ChanID:                TestChannelName,
+		PublicKeyAlgorithm:    keyAlgorithm,
 		ClientTLSConfig:       clientTLS,
 		ServerTLSConfig:       ordererServiceTLS,
 		// The following OrdererConfig is used only by the config update tests.
@@ -358,7 +374,7 @@ func (c *CommitterRuntime) OpenNotificationStream(ctx context.Context, t *testin
 	var err error
 	c.NotifyStream, err = c.NotifyClient.OpenNotificationStream(ctx)
 	require.NoError(t, err)
-	c.StreamBlocksStream, err = c.NotifyClient.StreamBlocks(ctx, nil)
+	c.StreamBlocksStream, err = c.NotifyClient.StreamBlocks(ctx, c.Config.StreamBlocksRequest)
 	require.NoError(t, err)
 }
 
@@ -483,7 +499,7 @@ func (c *CommitterRuntime) AddOrUpdateNamespaces(t *testing.T, namespaces ...str
 	t.Helper()
 	for _, ns := range namespaces {
 		c.SystemConfig.Policy.NamespacePolicies[ns] = &workload.Policy{
-			Scheme: signature.Ecdsa,
+			Scheme: c.Config.SignatureScheme,
 			Seed:   c.SeedForCryptoGen.Int63(),
 		}
 	}
@@ -665,19 +681,34 @@ func (c *CommitterRuntime) ValidateExpectedResultsInCommittedBlock(t *testing.T,
 	}
 
 	sidecar.RequireNotifications(t, c.NotifyStream, blk.Header.Number, expected.TxIDs, expected.Statuses)
-	sidecar.RequireStreamBlocks(
+	c.requireStreamBlocks(t, blk.Header, expected)
+}
+
+func (c *CommitterRuntime) requireStreamBlocks(
+	t *testing.T, header *common.BlockHeader, expected *ExpectedStatusInBlock,
+) {
+	t.Helper()
+	// Custom requests add optional payloads; callers assert them through LastStreamBlockEvent.
+	if c.Config.StreamBlocksRequest != nil {
+		c.LastStreamBlockEvent = sidecar.RequireStreamBlockStatuses(
+			t, c.StreamBlocksStream, header, expected.TxIDs, expected.Statuses,
+		)
+		return
+	}
+
+	c.LastStreamBlockEvent = sidecar.RequireStreamBlocks(
 		t,
 		c.StreamBlocksStream,
-		blk.Header,
+		header,
 		expected.TxIDs,
 		expected.Statuses,
 	)
 }
 
 // CountStatus returns the number of transactions with a given tx status.
-func (c *CommitterRuntime) CountStatus(t *testing.T, status committerpb.Status) int {
+func (c *CommitterRuntime) CountStatus(ctx context.Context, t test.TestingT, status committerpb.Status) int {
 	t.Helper()
-	return c.DBEnv.CountStatus(t, status)
+	return c.DBEnv.CountStatus(ctx, t, status)
 }
 
 // CountAlternateStatus returns the number of transactions not with a given tx status.

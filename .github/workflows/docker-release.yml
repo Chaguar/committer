@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   docker-release:
+    if: github.repository == 'Chaguar/committer'
     runs-on: ubuntu-latest
 
     steps:
@@ -65,13 +66,11 @@ jobs:
         run: make build-release
 
       - name: Set image build prefix and metadata
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           echo "CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_ENV
           echo "REVISION=$(git rev-parse HEAD)" >> $GITHUB_ENV
           # Registry namespaces must stay lowercase; registries reject uppercase image references.
-          echo "IMAGE_PREFIX=${DOCKERHUB_USERNAME,,}" >> $GITHUB_ENV
+          echo "IMAGE_PREFIX=lfdtchaguar" >> $GITHUB_ENV
           echo "GHCR_PREFIX=${GITHUB_REPOSITORY_OWNER,,}" >> $GITHUB_ENV
 
       - name: Build and Push Multi-Platform Docker Image for Committer

@@ -307,7 +307,7 @@ func TestValidatorAndCommitterService(t *testing.T) {
 			expectedTxStatus[i] = committerpb.NewTxStatusFromRef(tx.Ref, committerpb.Status_COMMITTED)
 			txIDs[i] = tx.Ref.TxId
 		}
-		test.RequireProtoElementsMatch(t, servicepb.NewTxResults(expectedTxStatus), txStatus.TxResult)
+		test.RequireProtoElementsMatch(t, expectedTxStatus, resultStatuses(txStatus.TxResult))
 
 		test.RequireIntMetricValue(t, len(txBatch.Transactions), env.vcs[0].metrics.transactionReceivedTotal)
 
@@ -408,7 +408,7 @@ func TestValidatorAndCommitterService(t *testing.T) {
 			txIDs = append(txIDs, tx.Ref.TxId)
 		}
 
-		test.RequireProtoElementsMatch(t, servicepb.NewTxResults(expectedTxStatus), txStatus.TxResult)
+		test.RequireProtoElementsMatch(t, expectedTxStatus, resultStatuses(txStatus.TxResult))
 
 		env.dbEnv.StatusExistsForNonDuplicateTxID(t.Context(), t, expectedTxStatus)
 
@@ -496,10 +496,10 @@ func TestGRPCStatusCode(t *testing.T) {
 	env := newValidatorAndCommitServiceTestEnvWithClient(t, nil)
 	c := env.commonClient
 
-	ctx, _ := createContext(t)
-
+	// Parallel subtests can wait longer than the RPC timeout before they resume.
 	t.Run("GetTransactionsStatus returns an invalid argument error", func(t *testing.T) {
 		t.Parallel()
+		ctx, _ := createContext(t)
 		ret, err := c.GetTransactionsStatus(ctx, nil)
 		requireGRPCErrorCode(t, codes.InvalidArgument, err, ret)
 	})
@@ -513,25 +513,25 @@ func TestGRPCStatusCode(t *testing.T) {
 
 	testCases := []struct {
 		name string
-		fn   func() (any, error)
+		fn   func(context.Context) (any, error)
 	}{
 		{
 			name: "SetLastCommittedBlockNumber returns an internal error",
-			fn: func() (any, error) {
+			fn: func(ctx context.Context) (any, error) {
 				return c.SetLastCommittedBlockNumber(ctx, &servicepb.BlockRef{Number: 1})
 			},
 		},
 		{
 			name: "GetNextBlockNumberToCommit returns an internal error",
-			fn:   func() (any, error) { return c.GetNextBlockNumberToCommit(ctx, nil) },
+			fn:   func(ctx context.Context) (any, error) { return c.GetNextBlockNumberToCommit(ctx, nil) },
 		},
 		{
 			name: "GetPolicies returns an internal error",
-			fn:   func() (any, error) { return c.GetNamespacePolicies(ctx, nil) },
+			fn:   func(ctx context.Context) (any, error) { return c.GetNamespacePolicies(ctx, nil) },
 		},
 		{
 			name: "GetTransactionsStatus returns an internal error",
-			fn: func() (any, error) {
+			fn: func(ctx context.Context) (any, error) {
 				return c.GetTransactionsStatus(ctx, &committerpb.TxIDsBatch{TxIds: []string{"t1"}})
 			},
 		},
@@ -540,7 +540,8 @@ func TestGRPCStatusCode(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ret, err := tc.fn()
+			ctx, _ := createContext(t)
+			ret, err := tc.fn(ctx)
 			requireGRPCErrorCode(t, codes.Internal, err, ret)
 		})
 	}
@@ -548,8 +549,8 @@ func TestGRPCStatusCode(t *testing.T) {
 
 func requireGRPCErrorCode(t *testing.T, code codes.Code, err error, ret any) {
 	t.Helper()
-	require.True(t, grpcerror.HasCode(err, code))
 	require.Error(t, err)
+	require.Equal(t, code, grpcerror.GetCode(err), "gRPC error: %v", err)
 	require.Nil(t, ret)
 }
 
@@ -691,7 +692,7 @@ func TestTransactionResubmission(t *testing.T) {
 		require.NoError(t, env.streams[0].Send(txBatch))
 		txStatus, err := env.streams[0].Recv()
 		require.NoError(t, err)
-		test.RequireProtoElementsMatch(t, servicepb.NewTxResults(expectedTxStatus), txStatus.TxResult)
+		test.RequireProtoElementsMatch(t, expectedTxStatus, resultStatuses(txStatus.TxResult))
 		env.dbEnv.StatusExistsForNonDuplicateTxID(ctx, t, expectedTxStatus)
 
 		// we are submitting the same three transactions again to all vcservices.
@@ -700,7 +701,7 @@ func TestTransactionResubmission(t *testing.T) {
 			require.NoError(t, env.streams[i].Send(txBatch))
 			curTxStatus, receiveErr := env.streams[i].Recv()
 			require.NoError(t, receiveErr)
-			test.RequireProtoElementsMatch(t, servicepb.NewTxResults(expectedTxStatus), curTxStatus.TxResult)
+			test.RequireProtoElementsMatch(t, expectedTxStatus, resultStatuses(curTxStatus.TxResult))
 			env.dbEnv.StatusExistsForNonDuplicateTxID(ctx, t, expectedTxStatus)
 		}
 
@@ -716,7 +717,7 @@ func TestTransactionResubmission(t *testing.T) {
 			// as minbatchsize used for test is 1, we should receive two status batches.
 			txStatus, err := env.streams[0].Recv()
 			require.NoError(t, err)
-			test.RequireProtoElementsMatch(t, servicepb.NewTxResults(expectedTxStatus), txStatus.TxResult)
+			test.RequireProtoElementsMatch(t, expectedTxStatus, resultStatuses(txStatus.TxResult))
 		}
 		env.dbEnv.StatusExistsForNonDuplicateTxID(ctx, t, expectedTxStatus)
 		testapp.EnsurePersistedTxStatus(ctx, t, env.commonClient, txIDs, expectedTxStatus)
@@ -732,7 +733,7 @@ func TestTransactionResubmission(t *testing.T) {
 
 		txStatus, err := env.streams[0].Recv()
 		require.NoError(t, err)
-		test.RequireProtoElementsMatch(t, servicepb.NewTxResults(expectedTxStatus), txStatus.TxResult)
+		test.RequireProtoElementsMatch(t, expectedTxStatus, resultStatuses(txStatus.TxResult))
 
 		env.dbEnv.StatusExistsForNonDuplicateTxID(ctx, t, expectedTxStatus)
 		testapp.EnsurePersistedTxStatus(ctx, t, env.commonClient, txIDs, expectedTxStatus)
@@ -754,7 +755,7 @@ func TestTransactionResubmission(t *testing.T) {
 		for i := range 3 {
 			txStatus, err := env.streams[i].Recv()
 			require.NoError(t, err)
-			test.RequireProtoElementsMatch(t, servicepb.NewTxResults(expectedTxStatus), txStatus.TxResult)
+			test.RequireProtoElementsMatch(t, expectedTxStatus, resultStatuses(txStatus.TxResult))
 		}
 		env.dbEnv.StatusExistsForNonDuplicateTxID(ctx, t, expectedTxStatus)
 		testapp.EnsurePersistedTxStatus(ctx, t, env.commonClient, txIDs, expectedTxStatus)
@@ -776,4 +777,13 @@ func createValidatorAndCommitClientWithTLS(
 ) servicepb.ValidationAndCommitServiceClient {
 	t.Helper()
 	return test.CreateClientWithTLS(t, ep, tlsCfg, servicepb.NewValidationAndCommitServiceClient)
+}
+
+// resultStatuses drops blind-write versions so status assertions stay independent of them.
+func resultStatuses(results []*servicepb.TxResult) []*committerpb.TxStatus {
+	statuses := make([]*committerpb.TxStatus, len(results))
+	for i, result := range results {
+		statuses[i] = result.Status
+	}
+	return statuses
 }

@@ -29,8 +29,8 @@ import (
 )
 
 const (
-	committerReleaseImage = "docker.io/chaguar/committer:latest"
-	loadgenReleaseImage   = "docker.io/chaguar/loadgen:latest"
+	committerReleaseImage = "docker.io/lfdtchaguar/committer:latest"
+	loadgenReleaseImage   = "docker.io/lfdtchaguar/loadgen:latest"
 	networkPrefixName     = test.DockerNamesPrefix + "_network"
 	// containerConfigPath is the path to the config directory inside the container.
 	containerConfigPath = "/root/config"

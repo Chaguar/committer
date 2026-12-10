@@ -14,8 +14,11 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/utils/retry"
 	"github.com/cockroachdb/errors"
+	"github.com/jackc/pgerrcode"
 	"github.com/yugabyte/pgx/v5"
+	"github.com/yugabyte/pgx/v5/pgconn"
 )
 
 // maintenanceDBName is the neutral admin database that CREATE/DROP DATABASE runs against.
@@ -109,7 +112,16 @@ func deleteSnapshotClone(
 	}
 
 	dropSQL := fmt.Sprintf("DROP DATABASE IF EXISTS %s", pgx.Identifier{state.CloneDatabase}.Sanitize())
-	if err := AdminExec(ctx, config, dropSQL); err != nil {
+	// DROP IF EXISTS is safe to replay when YugabyteDB asks for a restart.
+	err := retry.Execute(ctx, config.Retry, func() error {
+		dropErr := AdminExec(ctx, config, dropSQL)
+		var pgErr *pgconn.PgError
+		if dropErr != nil && (!errors.As(dropErr, &pgErr) || pgErr.Code != pgerrcode.SerializationFailure) {
+			return errors.Join(retry.ErrNonRetryable, dropErr)
+		}
+		return dropErr
+	}, retry.ErrNonRetryable)
+	if err != nil {
 		return fmt.Errorf("failed to drop snapshot database %s: %w", state.CloneDatabase, err)
 	}
 
@@ -127,7 +139,7 @@ func deleteSnapshotClone(
 
 // AdminExec runs one statement on a short-lived connection to the maintenance database.
 // It does not retry: CREATE/DROP DATABASE are not idempotent at the SQL layer, and
-// callers re-drive the whole operation instead.
+// callers decide which operations are safe to replay.
 //
 // It uses a plain pgx.ConnConfig with a bounded dial timeout, not a pool, so an
 // unreachable endpoint in a multi-host DSN fails fast instead of hanging for the

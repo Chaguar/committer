@@ -16,6 +16,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/cockroachdb/errors"
 	docker "github.com/fsouza/go-dockerclient"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Chaguar/committer/utils"
@@ -55,6 +57,12 @@ const (
 	localYugaContainerEnv     = "YUGA_CONTAINER"
 	defaultLocalYugaContainer = "sc_test_yugabyte"
 )
+
+type ybAdmin struct {
+	dc         *DatabaseContainer
+	container  string
+	masterAddr string
+}
 
 // sharedContainer holds the container created by SetupSharedContainer for use
 // by all tests.
@@ -213,9 +221,9 @@ func CleanupSharedContainer() {
 	}
 }
 
-// EnsureSnapshotSchedule creates a YugabyteDB snapshot schedule for dbName.
-// This is opt-in and called only by tests that create a snapshot database. It is
-// a no-op for postgres.
+// EnsureSnapshotSchedule creates a YugabyteDB snapshot schedule for dbName
+// and waits for its first completed snapshot. Called only by tests that clone
+// a database. This is a no-op for PostgreSQL.
 //
 // Deployment modes:
 //   - container: exec yb-admin via the docker client on the container object.
@@ -249,29 +257,75 @@ func ensureLocalSnapshotSchedule(t *testing.T, dbName string) {
 	const masterAddr = "127.0.0.1:7100"
 	t.Logf("creating snapshot schedule for ysql.%s on container %s", dbName, container)
 
-	output := dockerExec(t, container, createSnapshotScheduleCmd(masterAddr, dbName)...)
+	admin := ybAdmin{container: container, masterAddr: masterAddr}
+	admin.ensureSnapshotSchedule(t, dbName)
+}
+
+func (a *ybAdmin) ensureSnapshotSchedule(t *testing.T, dbName string) {
+	t.Helper()
+
+	// Snapshot interval: 1 minute; retention: 10 minutes.
+	output := a.execute(t, "create_snapshot_schedule", "1", "10", "ysql."+dbName)
 	scheduleID := parseSnapshotScheduleID(t, output)
-
 	t.Cleanup(func() {
-		dockerExec(t, container, deleteSnapshotScheduleCmd(masterAddr, scheduleID)...)
+		a.execute(t, "delete_snapshot_schedule", scheduleID)
 	})
+	a.waitForSnapshot(t, scheduleID)
 }
 
-// createSnapshotScheduleCmd builds the yb-admin argv that creates a snapshot schedule
-// (interval 1 minute, retention 10 minutes) for the ysql.<dbName> keyspace.
-func createSnapshotScheduleCmd(masterAddr, dbName string) []string {
-	return []string{
-		"bin/yb-admin", "--master_addresses", masterAddr,
-		"create_snapshot_schedule", "1", "10", "ysql." + dbName,
-	}
+func (a *ybAdmin) waitForSnapshot(t *testing.T, scheduleID string) {
+	t.Helper()
+
+	type (
+		snapshotEntry struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		}
+
+		snapshotList struct {
+			Snapshots []snapshotEntry `json:"snapshots"`
+		}
+	)
+
+	// Keep each list command's timeout short so polling can retry within the readiness window.
+	const pollTimeoutMS = "5000"
+	listSchedule := []string{"--timeout_ms", pollTimeoutMS, "list_snapshot_schedules", scheduleID}
+	listSnapshots := []string{"--timeout_ms", pollTimeoutMS, "list_snapshots", "JSON"}
+
+	// A schedule ID alone does not make the database cloneable. The schedule
+	// output identifies its snapshots, but only list_snapshots reports their state.
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		var schedule struct {
+			Schedules []snapshotList `json:"schedules"`
+		}
+		output := a.execute(ct, listSchedule...)
+		require.NoError(ct, json.Unmarshal([]byte(output), &schedule), "schedule output: %s", output)
+		require.Len(ct, schedule.Schedules, 1)
+		scheduled := schedule.Schedules[0].Snapshots
+		require.NotEmpty(ct, scheduled, "no snapshots created for schedule %s", scheduleID)
+
+		var snapshots snapshotList
+		output = a.execute(ct, listSnapshots...)
+		require.NoError(ct, json.Unmarshal([]byte(output), &snapshots), "snapshots output: %s", output)
+		for _, snapshot := range snapshots.Snapshots {
+			if snapshot.State != "COMPLETE" {
+				continue
+			}
+			if slices.ContainsFunc(scheduled, func(entry snapshotEntry) bool { return entry.ID == snapshot.ID }) {
+				return
+			}
+		}
+		ct.Errorf("no completed snapshots for schedule %s", scheduleID)
+	}, 2*time.Minute, 2*time.Second, "waiting for a completed snapshot in schedule %s", scheduleID)
 }
 
-// deleteSnapshotScheduleCmd builds the yb-admin argv that deletes a snapshot schedule.
-func deleteSnapshotScheduleCmd(masterAddr, scheduleID string) []string {
-	return []string{
-		"bin/yb-admin", "--master_addresses", masterAddr,
-		"delete_snapshot_schedule", scheduleID,
+func (a *ybAdmin) execute(t test.TestingT, args ...string) string {
+	t.Helper()
+	cmd := append([]string{"bin/yb-admin", "--master_addresses", a.masterAddr}, args...)
+	if a.dc != nil {
+		return a.dc.ExecuteCommand(t, cmd)
 	}
+	return dockerExec(t, a.container, cmd...)
 }
 
 // parseSnapshotScheduleID extracts the schedule_id from yb-admin create_snapshot_schedule
@@ -289,7 +343,7 @@ func parseSnapshotScheduleID(t *testing.T, output string) string {
 
 // dockerExec runs `docker exec <container> <args...>` and returns stdout, failing the
 // test on a non-zero exit.
-func dockerExec(t *testing.T, container string, args ...string) string {
+func dockerExec(t test.TestingT, container string, args ...string) string {
 	t.Helper()
 	//nolint:gosec // test-only, fixed args.
 	cmd := exec.Command("docker", append([]string{"exec", container}, args...)...)

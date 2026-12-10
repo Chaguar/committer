@@ -90,7 +90,7 @@ func (p startNodeParameters) dbDefaultDatabase() string {
 
 const (
 	monitoredMetric = "loadgen_transaction_committed_total"
-	testNodeImage   = "docker.io/chaguar/committer-test-node:latest"
+	testNodeImage   = "docker.io/lfdtchaguar/committer-test-node:latest"
 	localhost       = "localhost"
 
 	// containerArtifactsPath is the path to the artifacts directory inside the container.

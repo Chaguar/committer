@@ -24,6 +24,7 @@ import (
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/utils/signature"
 	"github.com/Chaguar/committer/utils/test"
+	"github.com/Chaguar/committer/utils/testsig"
 )
 
 // testChannelID is a shared channel ID used by sidecar mapping/relay tests.
@@ -535,6 +536,46 @@ func TestSystemNamespaceFormValidation(t *testing.T) {
 	}
 }
 
+func TestCheckMetaNamespaceThresholdKey(t *testing.T) {
+	t.Parallel()
+	_, der := testsig.NewKeyPair(signature.Mldsa)
+	_, ed25519Key := testsig.NewKeyPair(signature.Eddsa)
+
+	for _, tc := range []struct {
+		name           string
+		scheme         signature.Scheme
+		key            []byte
+		expectedStatus committerpb.Status
+	}{
+		{"valid ML-DSA SPKI", signature.Mldsa, der, statusNotYetValidated},
+		{
+			"truncated ML-DSA SPKI", signature.Mldsa, der[:len(der)-1],
+			committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID,
+		},
+		{"valid EdDSA key", signature.Eddsa, ed25519Key, statusNotYetValidated},
+		{
+			"short EdDSA key", signature.Eddsa, ed25519Key[:len(ed25519Key)-1],
+			committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID,
+		},
+		{
+			"long EdDSA key", signature.Eddsa, append(slices.Clone(ed25519Key), 0),
+			committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pol := &applicationpb.NamespacePolicy{Rule: &applicationpb.NamespacePolicy_ThresholdRule{
+				ThresholdRule: &applicationpb.ThresholdRule{Scheme: tc.scheme, PublicKey: tc.key},
+			}}
+			ns := &applicationpb.TxNamespace{
+				NsId:       committerpb.MetaNamespaceID,
+				ReadWrites: []*applicationpb.ReadWrite{{Key: []byte("2"), Value: protoutil.MarshalOrPanic(pol)}},
+			}
+			require.Equal(t, tc.expectedStatus, checkMetaNamespace(ns))
+		})
+	}
+}
+
 func TestCheckpointValueForm(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -905,4 +946,21 @@ func verifyKeysNamespace(ns *applicationpb.TxNamespace) committerpb.Status {
 		Namespaces:   []*applicationpb.TxNamespace{ns},
 		Endorsements: dummyEndorsements(1),
 	})
+}
+
+func TestFinalStatusPublishesBlindVersions(t *testing.T) {
+	t.Parallel()
+	block := &blockWithStatus{
+		block:    &common.Block{Header: &common.BlockHeader{Number: 1}},
+		txStatus: make([]committerpb.Status, 1), blindWriteVersions: make([][]*committerpb.NamespaceWriteVersions, 1),
+	}
+	block.pendingCount.Store(1)
+	versions := versionTestBlock().writeVersions[0]
+
+	require.NoError(t, block.setFinalStatus(0, committerpb.Status_COMMITTED, versions))
+	require.Zero(t, block.pendingCount.Load())
+	require.Equal(t, versions, block.blindWriteVersions[0])
+
+	require.ErrorContains(t, block.setFinalStatus(0, committerpb.Status_COMMITTED, nil), "two results for a TX")
+	require.Equal(t, versions, block.blindWriteVersions[0])
 }

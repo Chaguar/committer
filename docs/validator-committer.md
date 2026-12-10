@@ -147,8 +147,8 @@ The primary goal is to organize the reads and writes from all transactions in th
 * Creating a reverse map from each specific read (key-version pair) back to the transaction IDs that performed it. This is crucial for quickly
 identifying all invalid transactions if a single read proves invalid.
 * Categorizing all transaction writes into new writes, blind writes, and non-blind writes.
-* Reading each checkpoint transaction's snapshot block number and value once, then passing them to validation and commit.
-  An invalid key, invalid value, or more than one checkpoint transaction causes the batch to fail.
+* Reading each checkpoint transaction's snapshot block number and value once, then passing the candidates to validation.
+  Preparation fails if it cannot decode the checkpoint key.
 
 The main data structure produced by this task is `preparedTransactions`:
 
@@ -168,7 +168,7 @@ type preparedTransactions struct {
     // Transaction metadata
     invalidTxIDStatus map[TxID]protoblocktx.Status // Stores status for pre-invalidated txs.
     txIDToHeight      transactionIDToHeight      // Maps txIDs to their blockchain height.
-    checkpoint        *checkpointTx
+    checkpoints       map[TxID]*checkpointTx
 }
 
 // readToTransactions maps a read to the transaction IDs that performed it.
@@ -247,8 +247,10 @@ for the snapshot's block number. Its value is a raw 32-byte SHA-256 digest or th
 Other values, including an omitted value, are rejected with `MALFORMED_CHECKPOINT_INVALID_VALUE`.
 Both types of transaction use `/Channel/Application/CheckpointEndorsement`.
 
-The validator uses the checkpoint metadata from preparation to check the latest `_snapshot` record. Only the latest
-snapshot can be waiting for a checkpoint: the VC rejects new snapshot requests until the previous one is `CHECKPOINTED` or `ABORTED`.
+The validator checks the batch's checkpoint candidates against one read of the latest `_snapshot` record.
+Only the latest snapshot can be waiting for a checkpoint: the VC rejects new snapshot requests until the previous
+one is `CHECKPOINTED` or `ABORTED`. The batch can contain checkpoints for different heights, but only one candidate
+can target the open snapshot. Only that candidate can advance to commit or generate feedback.
 
 | Check | Result |
 |-------|--------|
@@ -262,9 +264,9 @@ A wrong block number is bad input, not evidence of a hash mismatch. Anyone who s
 `/Channel/Application/CheckpointEndorsement` can submit a checkpoint. Halting on a wrong block number would let an
 authorized submitter stop the committer, so the VC rejects that transaction instead.
 
-The [sidecar](sidecar.md) checks transaction format before sending it to the VC. If the VC still receives an
-invalid key, invalid value, or multiple checkpoint transactions in one batch, it fails the batch rather than
-committing an unchecked write. The snapshot record decoder also rejects unknown statuses.
+The [sidecar](sidecar.md) validates checkpoint write count, key, and value. The VC relies on those format
+checks but still decodes the key to obtain the snapshot height. It fails the batch if decoding fails or if
+more than one candidate targets the open snapshot. The snapshot record decoder also rejects unknown statuses.
 
 Before saving a hash-mismatch diagnostic, the VC checks that the snapshot still has the status it read earlier.
 If the status changed, it checks the snapshot again instead of restoring the old status or sending `HALT`
@@ -316,7 +318,6 @@ one is `CHECKPOINTED` or `ABORTED`.
 |-------|---------|--------|
 | The latest snapshot matches the block and is neither `CHECKPOINTED` nor `ABORTED` | Commit | Save the abort write and mark the snapshot `ABORTED` in the same database transaction. |
 | No snapshot exists, the block differs, or the snapshot is already `CHECKPOINTED` or `ABORTED` | Reject transaction | Return `REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT`. Leave the record unchanged and keep processing transactions. |
-| The batch contains more than one checkpoint transaction | Fail batch | Do not allow any unchecked checkpoint write to commit. |
 
 Any known status other than `CHECKPOINTED` or `ABORTED` can be aborted, including `COMPLETED`. This
 matters when a computed digest differs from other organizations' digests and cannot be checkpointed.

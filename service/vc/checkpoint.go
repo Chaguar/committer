@@ -40,25 +40,16 @@ type checkpointVerdict struct {
 	feedback     *servicepb.CheckpointFeedback
 }
 
-// rejectCheckpointIfNotVerified checks a checkpoint transaction before allowing it to commit.
-// A held checkpoint gets feedback, not a saved status that would prevent its retry.
-func (d *database) rejectCheckpointIfNotVerified(ctx context.Context, vTx *validatedTransactions) error {
-	cp := vTx.checkpoint
-	if cp == nil {
-		return nil
+// validateCheckpoints rejects stale candidates and verifies at most one checkpoint for commit.
+func (d *database) validateCheckpoints(
+	ctx context.Context, vTx *validatedTransactions, candidates map[TxID]*checkpointTx,
+) error {
+	cp, state, err := d.selectCheckpoint(ctx, vTx, candidates)
+	if err != nil || cp == nil {
+		return err
 	}
 
-	// A known transaction must not be rechecked against the current snapshot.
-	// Commit distinguishes same-height replays from IDs reused at another height.
-	rows, err := d.readStatusWithHeight(ctx, [][]byte{[]byte(cp.txID)})
-	if err != nil {
-		return fmt.Errorf("failed to read status for checkpoint TX %s: %w", cp.txID, err)
-	}
-	if len(rows) > 0 {
-		return nil // leave duplicate detection and write removal to commit.
-	}
-
-	verdict, err := d.verifyCheckpoint(ctx, cp)
+	verdict, err := d.verifyCheckpoint(ctx, cp, state)
 	if err != nil {
 		return err
 	}
@@ -67,35 +58,78 @@ func (d *database) rejectCheckpointIfNotVerified(ctx context.Context, vTx *valid
 		vTx.updateInvalidTxs([]TxID{cp.txID}, verdict.rejectStatus)
 	case verdict.feedback != nil:
 		delete(vTx.newWrites, cp.txID)
-		vTx.checkpoint = nil
 		vTx.checkpointFeedback = verdict.feedback
 	default:
-		// Verified: the checkpoint transaction stays in the batch and commits.
+		vTx.checkpoint = cp
 	}
 	return nil
 }
 
-// verifyCheckpoint checks a digest checkpoint or snapshot abort against the latest snapshot.
-// Abort attests to nothing, so it bypasses hash comparison and never produces HOLD/HALT.
-// New snapshots are admitted only after the latest lifecycle closes.
-func (d *database) verifyCheckpoint(ctx context.Context, cp *checkpointTx) (checkpointVerdict, error) {
-	state, err := d.snapshotState.ReadLatest(ctx)
+// selectCheckpoint checks only candidates that can still commit. MVCC failures already
+// have a verdict, and replays keep their saved outcomes through commit's duplicate handling.
+// Checking replays against today's snapshot could incorrectly reject them or emit feedback.
+// Use one snapshot read for the remaining candidates so each height is judged against the same state.
+func (d *database) selectCheckpoint(
+	ctx context.Context, vTx *validatedTransactions, candidates map[TxID]*checkpointTx,
+) (*checkpointTx, *committerpb.SnapshotState, error) {
+	if len(candidates) == 0 {
+		return nil, nil, nil
+	}
+	txIDs := make([][]byte, 0, len(candidates))
+	for id := range candidates {
+		if _, ok := vTx.newWrites[id]; !ok {
+			delete(candidates, id)
+			continue
+		}
+		txIDs = append(txIDs, []byte(id))
+	}
+	if len(txIDs) == 0 {
+		return nil, nil, nil
+	}
+	rows, err := d.readStatusWithHeight(ctx, txIDs)
 	if err != nil {
-		return checkpointVerdict{}, err
+		return nil, nil, fmt.Errorf("failed to read checkpoint transaction statuses: %w", err)
+	}
+	for _, row := range rows {
+		delete(candidates, TxID(row.Ref.TxId))
+	}
+	if len(candidates) == 0 {
+		return nil, nil, nil
 	}
 
+	state, err := d.snapshotState.ReadLatest(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	cp, err := checkpointForOpenSnapshot(vTx, candidates, state)
+	return cp, state, err
+}
+
+func checkpointForOpenSnapshot(
+	vTx *validatedTransactions, candidates map[TxID]*checkpointTx, state *committerpb.SnapshotState,
+) (*checkpointTx, error) {
+	var selected *checkpointTx
+	for id, cp := range candidates {
+		if !targetsOpenSnapshot(cp, state) {
+			logger.Warnf("Rejecting checkpoint TX [%s]: no open snapshot at block [%d]", id, cp.snapshotBlockNum)
+			vTx.updateInvalidTxs([]TxID{id}, committerpb.Status_REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT)
+			continue
+		}
+		if selected != nil {
+			// Same-key checkpoints should be ordered upstream; never choose by map iteration order.
+			return nil, errors.Newf("multiple eligible checkpoints for snapshot block %d", cp.snapshotBlockNum)
+		}
+		selected = cp
+	}
+	return selected, nil
+}
+
+// verifyCheckpoint checks a digest against the selected snapshot. Abort does not attest to a hash.
+func (d *database) verifyCheckpoint(
+	ctx context.Context, cp *checkpointTx, state *committerpb.SnapshotState,
+) (checkpointVerdict, error) {
 	switch {
-	case state == nil || state.TxRef == nil:
-		logger.Warnf("Rejecting checkpoint TX [%s] for block [%d]: no snapshot record exists to close",
-			cp.txID, cp.snapshotBlockNum)
-		return checkpointVerdict{rejectStatus: committerpb.Status_REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT}, nil
-	case state.TxRef.BlockNum != cp.snapshotBlockNum:
-		logger.Warnf("Rejecting checkpoint TX [%s]: latest snapshot is at block [%d], not [%d]",
-			cp.txID, state.TxRef.BlockNum, cp.snapshotBlockNum)
-		return checkpointVerdict{rejectStatus: committerpb.Status_REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT}, nil
-	case state.Status == committerpb.SnapshotState_CHECKPOINTED || state.Status == committerpb.SnapshotState_ABORTED:
-		logger.Warnf("Rejecting checkpoint TX [%s] for block [%d]: snapshot is already %s",
-			cp.txID, cp.snapshotBlockNum, state.Status)
+	case !targetsOpenSnapshot(cp, state):
 		return checkpointVerdict{rejectStatus: committerpb.Status_REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT}, nil
 	case cp.terminalStatus() == committerpb.SnapshotState_ABORTED:
 		return checkpointVerdict{}, nil
@@ -127,7 +161,11 @@ func (d *database) haltOnCheckpointDivergence(
 		if errors.Is(err, statedb.ErrUnexpectedSnapshotStatus) {
 			// Check the current snapshot again instead of sending an outdated HALT.
 			// For example, an aborted snapshot now requires rejection, not HALT.
-			return d.verifyCheckpoint(ctx, cp)
+			latest, readErr := d.snapshotState.ReadLatest(ctx)
+			if readErr != nil {
+				return checkpointVerdict{}, readErr
+			}
+			return d.verifyCheckpoint(ctx, cp, latest)
 		}
 		return checkpointVerdict{}, fmt.Errorf(
 			"failed to record the checkpoint divergence for block %d: %w", cp.snapshotBlockNum, err,
@@ -154,4 +192,9 @@ func (cp *checkpointTx) feedback(
 		SnapshotBlockNumber: cp.snapshotBlockNum,
 		Reason:              reason,
 	}
+}
+
+func targetsOpenSnapshot(cp *checkpointTx, state *committerpb.SnapshotState) bool {
+	return state != nil && state.TxRef != nil && state.TxRef.BlockNum == cp.snapshotBlockNum &&
+		state.Status != committerpb.SnapshotState_CHECKPOINTED && state.Status != committerpb.SnapshotState_ABORTED
 }

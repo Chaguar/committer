@@ -118,7 +118,6 @@ func (v *transactionValidator) validate(ctx context.Context, db *database) error
 			readToTxIDs:           prepTx.readToTxIDs,
 			invalidTxStatus:       prepTx.invalidTxIDStatus,
 			txIDToHeight:          prepTx.txIDToHeight,
-			checkpoint:            prepTx.checkpoint,
 		}
 		if err := vTxs.invalidateTxsOnReadConflicts(nsToReadConflicts); err != nil {
 			return err
@@ -132,7 +131,7 @@ func (v *transactionValidator) validate(ctx context.Context, db *database) error
 			return fmt.Errorf("failed to gate snapshot before commit: %w", err)
 		}
 
-		if err := db.rejectCheckpointIfNotVerified(ctx, vTxs); err != nil {
+		if err := db.validateCheckpoints(ctx, vTxs, prepTx.checkpoints); err != nil {
 			return fmt.Errorf("failed to verify checkpoint before commit: %w", err)
 		}
 

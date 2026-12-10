@@ -128,20 +128,32 @@ orderer:
 
 ## Database TLS
 
-Some database connections only require **server authentication** (i.e., the client verifies the database server certificate). In this case, configure TLS with `mode: tls` and provide the **TLS root CA certificate** used to verify the database server’s TLS certificate.
+Database connections use the same TLS settings in VC, Query, Snapshot Hasher, and the database initialization command.
 
-| Field | Type | Description |
-| :--- | :--- | :--- |
-| **`tls.mode`** | String | TLS operation mode for the database connection: `none`, `tls`. |
-| **`tls.ca-cert-path`** | String | Path to the **TLS root CA certificate** used to verify the database server’s TLS certificate. |
+| Field | Description |
+| :--- | :--- |
+| `tls.mode` | `none` disables TLS. `tls` verifies the database certificate and hostname. `mtls` also presents a client certificate to the database. |
+| `tls.ca-cert-path` | Path to the CA certificate used to verify the database certificate. Required for `mtls`. |
+| `tls.cert-path` | Path to the client certificate (PEM). Required for `mtls`. |
+| `tls.key-path` | Path to the client private key (PEM). Required for `mtls`. |
 
-### Database TLS configuration example
+### Mutual TLS configuration example
 
 ```yaml
-tls:
-  # Database TLS configuration is built based on the selected mode: none, tls.
-  mode: tls
-  # TLS root CA certificate used to verify the database server's TLS certificate.
-  ca-cert-path: /server-certs/ca-certificate.pem
-
+database:
+  tls:
+    mode: mtls
+    ca-cert-path: /server-certs/ca.pem
+    cert-path: /client-certs/client.crt
+    key-path: /client-certs/client.key
 ```
+
+The database must trust the CA that issued the client certificate and require a client certificate for the configured database role. For PostgreSQL, set `ssl_ca_file` and add a `hostssl` rule in `pg_hba.conf`. For YugabyteDB YSQL, configure client-to-server TLS with the client CA in `certs_for_client_dir` and set the corresponding `hostssl` rule in `ysql_hba_conf_csv`.
+
+For example, this rule requires both a SCRAM password and a trusted client certificate whose common name matches the `vc` database role:
+
+```text
+hostssl state_db vc 192.0.2.0/24 scram-sha-256 clientcert=verify-full
+```
+
+Replace the database name, role, and client network with your deployment values. Place the rule before any broader matching rule, and do not allow a plaintext fallback for that role. For ML-DSA certificates, both the service and the database TLS stack must support ML-DSA with TLS 1.3.

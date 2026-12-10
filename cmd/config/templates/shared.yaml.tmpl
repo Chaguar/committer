@@ -112,6 +112,10 @@ database:
   tls:
     mode: {{ .DB.TLS.Mode }}
     ca-cert-path: {{ .DB.TLS.CACertPath }}
+    {{- if eq .DB.TLS.Mode "mtls" }}
+    cert-path: {{ .DB.TLS.CertPath | quote }}
+    key-path: {{ .DB.TLS.KeyPath | quote }}
+    {{- end }}
   max-connections: 10
   min-connections: 5
   retry:

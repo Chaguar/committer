@@ -53,11 +53,13 @@ database:
   # Database name to connect to.
   database: "yugabyte"
   tls:
-    # TLS mode for database connections: 'none' (no TLS) or 'tls' (server auth with CA verification).
-    # Note: Database connections do not support mutual TLS (mtls).
+    # TLS mode for database connections: 'none', 'tls' (server authentication), or 'mtls' (mutual authentication).
     mode: tls
     # Path to the CA certificate file for verifying the database server's certificate.
     ca-cert-path: /root/artifacts/peerOrganizations/peer-org-0.com/msp/tlscacerts/tlspeer-org-0-CA-cert.pem
+    # Required when mode is mtls.
+    # cert-path: /path/to/client.crt
+    # key-path: /path/to/client.key
   # Maximum size of the connection pool on THIS database. It serves only the poll of
   # the latest snapshot record, which runs one statement at a time on a single
   # goroutine, so a couple of connections is plenty regardless of cluster size or

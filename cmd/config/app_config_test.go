@@ -977,11 +977,21 @@ func TestEnvOverrideFieldsNotInYAML(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("SC_VC_DATABASE_TABLE_PRE_SPLIT_TABLETS", "10")
 			t.Setenv("SC_VC_DATABASE_LOAD_BALANCE", "true")
+			t.Setenv("SC_VC_DATABASE_TLS_MODE", connection.MutualTLSMode)
+			t.Setenv("SC_VC_DATABASE_TLS_CA_CERT_PATH", "/path/db-ca.pem")
+			t.Setenv("SC_VC_DATABASE_TLS_CERT_PATH", "/path/vc-client.crt")
+			t.Setenv("SC_VC_DATABASE_TLS_KEY_PATH", "/path/vc-client.key")
 			t.Setenv("SC_VC_SERVER_TLS_KEY_PATH", "/path/server")
 			t.Setenv("SC_VC_MONITORING_TLS_KEY_PATH", "/path/monitoring")
 			conf, server, err := ReadVCYamlAndSetupLogging(NewViperWithVCDefaults(), tc.file)
 			require.NoError(t, err)
 			assert.True(t, conf.Database.LoadBalance)
+			require.Equal(t, statedb.TLSConfig{
+				Mode:       connection.MutualTLSMode,
+				CACertPath: "/path/db-ca.pem",
+				CertPath:   "/path/vc-client.crt",
+				KeyPath:    "/path/vc-client.key",
+			}, conf.Database.TLS)
 			assert.Equal(t, 10, conf.Database.TablePreSplitTablets)
 			assert.Equal(t, "/path/server", server.GRPC.TLS.KeyPath)
 			assert.Equal(t, "/path/monitoring", server.HTTP.TLS.KeyPath)

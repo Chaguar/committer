@@ -54,6 +54,9 @@ Before starting any review, read:
   `t.Cleanup`, `test_exports.go`, metrics helpers, and reuse of `testcrypto`/`tlsgen`
   fixtures). Judge changed test code against this skill and flag deviations.
 
+For new services, components, or metrics, also read
+[the service construction reference](../development/references/service-construction.md).
+
 ## Cognitive Discipline (Hallucination Prevention)
 
 Ground every finding in evidence. Before posting any comment:
@@ -223,18 +226,33 @@ See `@docs/core-concurrency-pattern.md` section 2.
 
 - ✅ Uses `errors.New/Newf/Wrap/Wrapf` from `cockroachdb/errors`; stack traces at error origin
 - ✅ Adds context when propagating via `fmt.Errorf` with `%w`
-- ✅ Logs full error details at exit points
+- ✅ Logs full error details once at the boundary with `logger.Errorf("%+v", err)`; does not log mid-stack
+- ✅ Checks sentinel errors with `errors.Is` and preserves wrapping for `errors.Is`/`As`
+- ❌ Flag a second `errors.Wrap/Wrapf` on an already wrapped internal error; propagate with `fmt.Errorf("context: %w", err)`
 
 ### Code Simplicity
 
 - ✅ Simple, readable code over "clever" solutions
 - ✅ YAGNI — no speculative features
-- ✅ Minimal interfaces/generics/function-passing (only when truly needed)
+- ✅ Concrete types by default; interfaces for genuinely pluggable seams and generics for reusable plumbing
+- ❌ Flag callbacks passed across API boundaries; local closures for logic within one function are fine
 
 ### Code Quality
 
-- ✅ Clear naming, proper docs/comments, reasoning comments for complex logic
+- ✅ Clear naming, comments explaining non-obvious decisions, and modern Go idioms where they simplify code (e.g., range over integers, `slices` and `maps` helpers)
 - ✅ Consistent with codebase patterns; adequate test coverage; license headers present
+
+### Code Organization and Readability
+
+- ✅ Keep callers above callees and methods for one type together, constructor first. Prefer top-down flow when tightly coupled types would otherwise interrupt it; put free utility helpers at the bottom.
+- ✅ Use blank lines to separate setup from use, guard clauses from the main body, and distinct processing steps. Keep related declarations, guards and their returns, and struct literal fields together.
+- ✅ Keep each file focused on one role. Extract helpers for reuse, distinct logic, or reduced complexity; avoid fragmenting a cohesive function just to name each step.
+
+### Service Lifecycle and Metrics
+
+- ✅ Verify in-memory constructor wiring, I/O ownership and cleanup in `Run`, and gRPC/health/monitoring registration through `serve.StartAndServe` and `serve.Servers`.
+- ✅ Use one package-level `flogging` logger; keep per-transaction detail at debug level and return errors instead of calling `Fatal` or `Panic` in services.
+- ✅ Register metrics through `monitoring.Provider`; update them with `promutil`. Read derived gauges on scrape (cheap, non-blocking, nil-safe) instead of adding a sampling ticker.
 
 ### Naming Semantic Precision
 
@@ -253,9 +271,9 @@ Every name — variables, structs, functions, constants — must describe **actu
 ### Go Type Safety and Encapsulation
 
 - ✅ Structs over `map[string]interface{}` when keys are known at compile time
-- ✅ Internal-only methods are private; single-use helpers inlined into their caller
+- ✅ Internal-only methods are private; single-use helpers need a distinct purpose or a complexity benefit
 - ✅ `errors.Wrapf()` preserves error chains (not `errors.Newf()`)
-- ❌ Flag `map[string]interface{}` with pre-defined keys, unnecessarily exported methods, single-call methods that should be inlined
+- ❌ Flag `map[string]interface{}` with pre-defined keys, unnecessarily exported methods, single-call helpers that only fragment a cohesive step
 
 ### Testing Structure
 
@@ -305,12 +323,14 @@ Verify against `@docs/core-concurrency-pattern.md`:
 - ✅ Long-running interdependent tasks use `errgroup.WithContext()`; each `g.Go()` goroutine uses `gCtx` (not parent `ctx`)
 - ✅ Goroutines check `gCtx.Done()` in `select` or `gCtx.Err()` in loops; return `gCtx.Err()` on cancellation
 - ✅ `g.Wait()` wrapped with `errors.Wrap()`
+- ✅ Bound worker counts and check whether a normally exiting goroutine must also cancel its peers; use explicit cancellation when it must.
 - ❌ Bare `go` for group-managed tasks; discarded `gCtx`; passing parent `ctx` to child goroutines
 
 ### Context-Aware Channel Wrappers (`utils/channel/`)
 
 - ✅ Inter-goroutine communication within errgroup uses `channel.Reader/Writer/ReaderWriter`
-- ✅ Channel operations return `bool`; callers check for cancellation
+- ✅ Check cancellation results where control flow depends on delivery; do not silently lose required work.
+- ❌ Range loops over raw channels in production when a context-aware reader is needed.
 - ❌ Raw `ch <- value` or `<-ch` between errgroup goroutines (deadlock risk when counterpart dies)
 
 ### Ready Signal Pattern (`channel.Ready`)
@@ -375,8 +395,8 @@ Verify against `@docs/core-concurrency-pattern.md`:
 
 ### 6. Error Information Disclosure
 
-- ✅ `logger.Errorf("%+v", err)` for internal logging (the `%+v` verb renders the stack trace); `grpcerror.WrapInternalError(err)` for clients
-- ❌ Flag handlers returning raw `err`; error messages containing file paths, hostnames, or connection strings
+- ✅ Log the original error internally with `logger.Errorf("%+v", err)`; map to the appropriate gRPC status using a client-safe message.
+- ❌ Flag raw internal errors passed to clients, including through `grpcerror.Wrap*`: wrappers use `err.Error()` as the status message.
 
 ### 7. Protobuf Backward Compatibility
 
@@ -410,6 +430,14 @@ When PR includes optimizations or benchmarks, verify methodology:
 - ✅ Before/after results provided; benchmarks at multiple abstraction levels; fuzz testing to avoid cache locality; realistic data; `b.ReportAllocs()`
 - ❌ Flag same-data-every-iteration benchmarks; hot-path-only benchmarks; missing allocations tracking; micro-only without integration-level; no baseline comparison; optimizations without benchmark proof
 
+### Memory Usage and GC Pressure
+
+Apply when changes affect hot-path allocations, batch sizes, queues, caches, worker counts, or the lifetime of large objects. High allocation rates and a large live heap can increase GC CPU cost and hurt throughput or tail latency, especially near memory limits.
+
+- Verify bounds on in-flight data under bursts, slow consumers, retries, and cancellation. Look for retained buffers or slice backing arrays, queues or maps that do not shrink logically, extra copies, and allocations that scale with concurrency.
+- Compare before and after under representative payloads, worker counts, and memory limits. Use `-benchmem` or `b.ReportAllocs()` for `B/op` and `allocs/op`; use heap profiles (`alloc_space` for churn, `inuse_space` for retention) when the source of growth is unclear.
+- For material changes, check live heap and peak RSS alongside GC CPU, throughput, and tail latency under sustained load. If evidence is missing, request measurement rather than asserting a regression. Do not treat `GOGC` or `GOMEMLIMIT` tuning as a substitute for bounding retained data. See [performance tuning](../../../docs/performance-tuning.md#what-limits-the-sidecar).
+
 ## Configuration Consistency Review
 
 When a PR touches config, verify the full pipeline stays in sync:
@@ -433,7 +461,8 @@ Config struct (mapstructure) → Viper defaults → CLI flags → Sample YAML �
 
 ### Struct and Tag Consistency
 
-- ✅ `mapstructure` tags use kebab-case; nested structs use pointers for optional sections; tags match YAML keys
+- ✅ `mapstructure` tags use kebab-case; nested structs use pointers for optional sections; tags match YAML keys. Do not add `yaml` tags.
+- ✅ Keep serving knobs in `serve.Config`; changes to `loadgen` workload profile fields also update `loadgen_shared.yaml.tmpl` and the env-override test.
 - ❌ Flag mismatched tags; missing `mapstructure` tags
 
 ### Config Validation
@@ -443,7 +472,8 @@ Config struct (mapstructure) → Viper defaults → CLI flags → Sample YAML �
 
 ## Documentation Impact Review
 
-Cross-reference PR changes against documentation:
+Cross-reference PR changes against documentation. When protobuf definitions or metrics change,
+check that `make proto` or `make generate-metrics-doc`, respectively, leaves generated outputs in sync.
 
 | Documentation | Path | Update When... |
 |---------------|------|----------------|
@@ -464,14 +494,17 @@ Skip doc checks for: pure refactors, bug fixes restoring documented behavior, te
 Applies when PR touches: stored procedures (`service/vc/dbinit.go`, SQL templates), table structure, persisted protobuf formats, indexes, `FmtNsID()` templates.
 
 **Schema changes:**
+
 - ✅ New columns have defaults; changes backward-compatible for rolling upgrades; new procedures additive; index changes justified
 - ❌ Flag breaking schema for previous version; column drops without checking references; procedure signature changes
 
 **Data migration:**
+
 - ✅ Migration included if existing data needs transformation; idempotent (`IF NOT EXISTS`, `ON CONFLICT DO NOTHING`); handles empty and populated tables
 - ❌ Flag schema requiring backfill without backfill logic; non-idempotent migrations
 
 **Rolling upgrade compatibility:**
+
 - ✅ Old version reads new data; new version reads old data; breaking changes document required upgrade sequence
 - ❌ Flag mixed-version deployments producing incorrect results
 
@@ -493,6 +526,7 @@ results := make(chan Result, numWorkers)
 ## Tone Rules
 
 **DO:**
+
 - Reference exact line numbers and file paths
 - Include reasoning behind feedback
 - Frame suggestions positively; highlight well-written code
@@ -501,6 +535,7 @@ results := make(chan Result, numWorkers)
 - If a pattern repeats, comment once and say "same issue in lines X, Y, Z"
 
 **DON'T:**
+
 - Post vague comments without specifics
 - Use harsh or accusatory tone
 - Nitpick excessively
@@ -526,7 +561,9 @@ Before finalizing:
 - [ ] Documentation impact: cross-reference `docs/`, config samples, `AGENTS.md`
 - [ ] Reasoning comments present for complex logic
 - [ ] Code reuse: no duplication of `utils/` functionality
-- [ ] Linear code flow: guard clauses, no deep nesting
+- [ ] Code organization: caller-before-callee, grouped methods, blank lines between logical steps
+- [ ] Service lifecycle and metrics wiring checked when changed
+- [ ] Memory bounds, allocations, and GC evidence checked for performance-sensitive changes
 - [ ] Pre-existing bugs flagged for fix in same PR
 - [ ] Local review document written FIRST
 - [ ] All findings verified via search before commenting

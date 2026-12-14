@@ -423,7 +423,7 @@ func TestRelayCheckpointSuccessorWaitsForFinalStatus(t *testing.T) {
 					statuses <- &servicepb.TxStatusBatch{CheckpointFeedback: &servicepb.CheckpointFeedback{
 						Signal: servicepb.CheckpointFeedback_HOLD, Ref: ref, SnapshotBlockNumber: 42,
 					}}
-					require.ErrorIs(t, g.Wait(), retry.ErrBackOff)
+					require.ErrorIs(t, g.Wait(), errCheckpointHeld)
 					require.Empty(t, mapped)
 					return
 				}
@@ -446,6 +446,63 @@ func TestRelayCheckpointSuccessorWaitsForFinalStatus(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRelayQueuesEmptyMappedBlock(t *testing.T) {
+	t.Parallel()
+	var dedup txIDDedup
+	block := &common.Block{Header: &common.BlockHeader{Number: 43}, Data: &common.BlockData{}}
+	mappedBlock, err := mapBlock(block, &dedup, TxParsingConfig{})
+	require.NoError(t, err)
+
+	r := newRelay(time.Second, testCheckpointHoldRetryInterval, TxParsingConfig{},
+		newPerformanceMetrics(newQueues(10)))
+	r.waitingTxsSlots = utils.NewSlots(10)
+	mapped := make(chan *blockMappingResult, 1)
+	queue := channel.NewWriter(t.Context(), mapped)
+	require.NoError(t, r.submitMappedBlock(t.Context(), queue, block, mappedBlock))
+
+	// The sender needs a queue entry to register the block even when there are no statuses to wait for.
+	require.Len(t, mapped, 1)
+	segment := <-mapped
+	require.Equal(t, uint64(43), segment.blockNumber)
+	require.Same(t, mappedBlock.withStatus, segment.withStatus)
+	require.Empty(t, segment.block.Txs)
+	require.Empty(t, segment.block.Rejected)
+}
+
+func TestRelayCheckpointAbortDoesNotDelaySameKeyDigest(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		txb := &workload.TxBuilder{ChannelID: testChannelID}
+		abort := makeCheckpointTxForTest(txb, 42, []byte(servicepb.CheckpointAbortValue))
+		digest := makeCheckpointTxForTest(txb, 42, make([]byte, 32))
+		incoming := make(chan *common.Block, 1)
+		incoming <- workload.MapToOrdererBlock(43, []*servicepb.LoadGenTx{abort, digest})
+
+		r := newRelay(time.Second, testCheckpointHoldRetryInterval, TxParsingConfig{},
+			newPerformanceMetrics(newQueues(10)))
+		r.incomingBlockToBeCommitted = incoming
+		r.waitingTxsSlots = utils.NewSlots(10)
+		r.inFlightBlocks.reset(43)
+		mapped := make(chan *blockMappingResult, 2)
+		ctx, cancel := context.WithCancel(t.Context())
+		g, ctx := errgroup.WithContext(ctx)
+		defer func() {
+			cancel()
+			_ = g.Wait()
+		}()
+		g.Go(func() error { return r.preProcessBlock(ctx, mapped) })
+
+		synctest.Wait()
+		require.Len(t, mapped, 1)
+		segment := <-mapped
+		require.Len(t, segment.block.Txs, 2, "both checkpoints must queue without waiting for status")
+		require.Equal(t, abort.Id, segment.block.Txs[0].Ref.TxId)
+		require.Equal(t, digest.Id, segment.block.Txs[1].Ref.TxId)
+		cancel()
+		require.ErrorIs(t, g.Wait(), context.Canceled)
+	})
 }
 
 func TestRelayHeldCheckpointBlocksBarrier(t *testing.T) {
@@ -518,7 +575,7 @@ func TestRelayHeldCheckpointBlocksBarrier(t *testing.T) {
 
 				// Step 3: Retry cancels the barrier wait instead of submitting it in the old session.
 				t.Log("Step 3: Retry ends the session with the barrier unsent")
-				require.ErrorIs(t, g.Wait(), retry.ErrBackOff)
+				require.ErrorIs(t, g.Wait(), errCheckpointHeld)
 				require.Empty(t, mapped)
 				require.Empty(t, configs)
 			})
@@ -559,7 +616,7 @@ func TestRelayCheckpointFeedbackReleasesOnlyTrackedSlot(t *testing.T) {
 	}}
 
 	err = r.processStatusBatch(t.Context(), statusBatch)
-	require.ErrorIs(t, err, retry.ErrBackOff)
+	require.ErrorIs(t, err, errCheckpointHeld)
 	require.ErrorContains(t, err, txIDs[2])
 	require.Equal(t, int64(limit), r.waitingTxsSlots.Load(t))
 	test.RequireIntMetricValue(t, 0, r.metrics.waitingTransactionsQueueSize)
@@ -1095,7 +1152,26 @@ func createBlockForTest(t *testing.T, number uint64, preBlockHash []byte) (*comm
 	}, [3]string{tx1.Id, tx2.Id, tx3.Id}
 }
 
-// TestRelayCheckpointGate checks that HOLD returns a retryable error and HALT does not.
+func TestRelayCheckpointHoldInterruptedByCancellation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRelay(time.Second, testCheckpointHoldRetryInterval, TxParsingConfig{},
+			newPerformanceMetrics(newQueues(10)))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			synctest.Wait()
+			cancel()
+		}()
+
+		err := r.processCheckpointFeedback(ctx, &servicepb.CheckpointFeedback{
+			Signal: servicepb.CheckpointFeedback_HOLD,
+		})
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+// TestRelayCheckpointGate checks that HOLD restarts the session and HALT does not.
 // The error determines whether the sidecar restarts the session or stops.
 func TestRelayCheckpointGate(t *testing.T) {
 	t.Parallel()
@@ -1114,7 +1190,7 @@ func TestRelayCheckpointGate(t *testing.T) {
 			Ref:                 &committerpb.TxRef{BlockNum: 7, TxNum: 0, TxId: "cp-hold-tx"},
 			SnapshotBlockNumber: 42,
 		},
-		wantErr:   retry.ErrBackOff,
+		wantErr:   errCheckpointHeld,
 		wantInErr: "cp-hold-tx",
 		// The gauge must stay held after the wait ends because the checkpoint is still pending.
 		wantGauge: checkpointGateHeld,
@@ -1142,6 +1218,7 @@ func TestRelayCheckpointGate(t *testing.T) {
 
 			err := relayService.processCheckpointFeedback(t.Context(), tc.feedback)
 			require.ErrorIs(t, err, tc.wantErr)
+			require.NotErrorIs(t, err, retry.ErrBackOff)
 			require.ErrorContains(t, err, tc.wantInErr)
 
 			test.RequireIntMetricValue(t, int(tc.wantGauge), m.checkpointFeedbackState)

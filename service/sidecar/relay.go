@@ -76,6 +76,10 @@ type (
 	}
 )
 
+// errCheckpointHeld makes retry.Sustain restart the session after the HOLD wait,
+// with a fresh connection retry budget and no extra backoff. Never join or wrap it with retry.ErrBackOff.
+var errCheckpointHeld = errors.New("checkpoint held")
+
 // checkpointGateState shows whether checkpoint feedback has paused or stopped the sidecar.
 type checkpointGateState int
 
@@ -228,9 +232,11 @@ func (r *relay) submitBlockTransactions(
 		}
 		key := string(write.Key)
 		if pending, ok := r.pendingDigests.Load(key); ok {
-			r.queueBlockSegment(ctx, queue, mappedBlock, &servicepb.CoordinatorBatch{
-				Txs: txs[start:i], Rejected: rejected,
-			})
+			if i > start || len(rejected) > 0 {
+				r.queueBlockSegment(ctx, queue, mappedBlock, &servicepb.CoordinatorBatch{
+					Txs: txs[start:i], Rejected: rejected,
+				})
+			}
 			start, rejected = i, nil
 			if !pending.final.WaitForReady(ctx) {
 				return errors.Wrap(ctx.Err(), "checkpoint successor wait ended")
@@ -241,13 +247,10 @@ func (r *relay) submitBlockTransactions(
 		}
 	}
 
-	if start == 0 && len(rejected) == len(mappedBlock.block.Rejected) {
-		r.queueMappedBlock(ctx, queue, mappedBlock)
-	} else {
-		r.queueBlockSegment(ctx, queue, mappedBlock, &servicepb.CoordinatorBatch{
-			Txs: txs[start:], Rejected: rejected,
-		})
-	}
+	// Even a block with no transactions to send must reach the sender for registration.
+	r.queueBlockSegment(ctx, queue, mappedBlock, &servicepb.CoordinatorBatch{
+		Txs: txs[start:], Rejected: rejected,
+	})
 	return nil
 }
 
@@ -257,9 +260,6 @@ func (r *relay) queueBlockSegment(
 	mappedBlock *blockMappingResult,
 	batch *servicepb.CoordinatorBatch,
 ) {
-	if len(batch.Txs) == 0 && len(batch.Rejected) == 0 {
-		return
-	}
 	r.queueMappedBlock(ctx, queue, &blockMappingResult{
 		blockNumber: mappedBlock.blockNumber,
 		block:       batch,
@@ -516,8 +516,8 @@ func (r *relay) releaseTrackedCheckpointSlot(feedback *servicepb.CheckpointFeedb
 }
 
 // processCheckpointFeedback pauses or stops the sidecar based on checkpoint feedback.
-// HOLD waits for the local hash, then returns a retryable error. Recovery fetches
-// the uncommitted checkpoint block again and resets the session's block tracking.
+// HOLD waits for the local hash, then restarts the session without connection backoff.
+// Recovery fetches the uncommitted checkpoint block again and resets block tracking.
 // HALT returns a non-retryable error and stops the sidecar for investigation.
 //
 // The wait also pauses status processing, delaying writes to the block store.
@@ -554,7 +554,7 @@ func (r *relay) processCheckpointFeedback(
 	}
 	r.metrics.blockPullPausedSecondsTotal.Add(time.Since(start).Seconds())
 
-	return errors.Wrapf(retry.ErrBackOff,
+	return errors.Wrapf(errCheckpointHeld,
 		"checkpoint TX %s for snapshot block %d is held until the local snapshot hash is computed",
 		txID, feedback.SnapshotBlockNumber)
 }

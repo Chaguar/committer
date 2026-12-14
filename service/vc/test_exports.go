@@ -159,7 +159,7 @@ func NewDatabaseTestEnvFromConnection(t *testing.T, cs *testdb.Connection, loadB
 	config := &statedb.Config{
 		Endpoints:      cs.Endpoints,
 		Username:       cs.User,
-		Password:       cs.Password,
+		Password:       statedb.Secret(cs.Password),
 		Database:       cs.Database,
 		MaxConnections: 10,
 		MinConnections: 1,

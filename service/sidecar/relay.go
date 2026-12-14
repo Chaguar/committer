@@ -68,6 +68,10 @@ type (
 	}
 )
 
+// errCheckpointHeld makes retry.Sustain restart the session after the HOLD wait,
+// with a fresh connection retry budget and no extra backoff. Never join or wrap it with retry.ErrBackOff.
+var errCheckpointHeld = errors.New("checkpoint held")
+
 // checkpointGateState shows whether checkpoint feedback has paused or stopped the sidecar.
 type checkpointGateState int
 
@@ -437,8 +441,8 @@ func (r *relay) releaseTrackedCheckpointSlot(feedback *servicepb.CheckpointFeedb
 }
 
 // processCheckpointFeedback pauses or stops the sidecar based on checkpoint feedback.
-// HOLD waits for the local hash, then returns a retryable error. Recovery fetches
-// the uncommitted checkpoint block again and resets the session's block tracking.
+// HOLD waits for the local hash, then restarts the session without connection backoff.
+// Recovery fetches the uncommitted checkpoint block again and resets block tracking.
 // HALT returns a non-retryable error and stops the sidecar for investigation.
 //
 // The wait also pauses status processing, delaying writes to the block store.
@@ -475,7 +479,7 @@ func (r *relay) processCheckpointFeedback(
 	}
 	r.metrics.blockPullPausedSecondsTotal.Add(time.Since(start).Seconds())
 
-	return errors.Wrapf(retry.ErrBackOff,
+	return errors.Wrapf(errCheckpointHeld,
 		"checkpoint TX %s for snapshot block %d is held until the local snapshot hash is computed",
 		txID, feedback.SnapshotBlockNumber)
 }

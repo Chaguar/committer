@@ -23,10 +23,10 @@ import (
 )
 
 // maxNamespaceIDLength defines the maximum number of characters allowed for namespace IDs.
-// PostgreSQL limits identifiers to NAMEDATALEN-1, where NAMEDATALEL=64.
-// The namespace tables have the prefix 'ns_', thus there are 60 characters remaining.
+// PostgreSQL limits identifiers to NAMEDATALEN-1, where NAMEDATALEN=64.
+// The 55-byte cap leaves 8 bytes for SQL identifier affixes.
 // See: https://www.postgresql.org/docs/current/sql-syntax-lexical.html
-const maxNamespaceIDLength = 60
+const maxNamespaceIDLength = 55
 
 // SystemNamespacePolicy pairs a system namespace ID with the channel policy path that
 // authorizes transactions in that namespace, per the config block.

@@ -26,11 +26,12 @@ import (
 
 const (
 	// validateReadsSQLTempl template for validating reads for each namespace.
-	validateReadsSQLTempl = "SELECT * FROM validate_reads_ns_${NAMESPACE_ID}($1::BYTEA[], $2::BIGINT[]);"
+	validateReadsSQLTempl = "SELECT * FROM " + statedb.ValidateReadsFuncTempl + "($1::BYTEA[], $2::BIGINT[]);"
 	// updateNsStatesSQLTempl template for the committing updates for each namespace.
-	updateNsStatesSQLTempl = "SELECT * FROM update_ns_${NAMESPACE_ID}($1::BYTEA[], $2::BYTEA[], $3::BIGINT[]);"
+	updateNsStatesSQLTempl = "SELECT * FROM " + statedb.UpdateStatesFuncTempl +
+		"($1::BYTEA[], $2::BYTEA[], $3::BIGINT[]);"
 	// insertNsStatesSQLTempl template for committing new keys for each namespace.
-	insertNsStatesSQLTempl = "SELECT * FROM insert_ns_${NAMESPACE_ID}($1::BYTEA[], $2::BYTEA[]);"
+	insertNsStatesSQLTempl = "SELECT * FROM " + statedb.InsertStatesFuncTempl + "($1::BYTEA[], $2::BYTEA[]);"
 	// queryVersionsSQLTempl template for the querying versions for given keys for each namespace.
 	queryVersionsSQLTempl = "SELECT key, version FROM ns_${NAMESPACE_ID} WHERE key = ANY($1);"
 	// queryValuesByKeysSQLTempl template for querying values for given keys for each namespace.
@@ -122,7 +123,7 @@ func (d *database) validateNamespaceReads(
 	nsID string,
 	r *reads,
 ) (*reads /* read conflicts */, error) {
-	// For each namespace nsID, we use the validate_reads_ns_<nsID> function to validate
+	// For each namespace nsID, we use the vr_<nsID> function to validate
 	// the reads. This function returns the keys and versions of the conflicting reads.
 	// Note that we have a table per namespace.
 	// We have a validate function per namespace so that we can use the static SQL

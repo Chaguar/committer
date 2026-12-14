@@ -368,10 +368,10 @@ Namespace IDs must satisfy the following constraints:
 
 | Constraint             | Rule                                                          |
 |------------------------|---------------------------------------------------------------|
-| **Length**             | 1 to 60 characters                                           |
+| **Length**             | 1 to 55 characters                                           |
 | **Allowed characters** | Lowercase letters (`a-z`), digits (`0-9`), underscores (`_`) |
 | **Pattern**            | `^[a-z0-9_]+$`                                               |
 | **Reserved names**     | `_meta` and `_config` cannot be used as namespace IDs         |
 
-The 60-character limit derives from PostgreSQL's identifier length limit (`NAMEDATALEN - 1 = 63`),
-minus the 3-character `ns_` prefix used for namespace tables in the state database.
+The 55-character limit leaves 8 bytes for affixes (including separators) in the
+63-byte database identifier limit. Namespace IDs are ASCII, so each character is one byte.

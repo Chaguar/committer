@@ -232,7 +232,7 @@ The default of 1 is sufficient for most workloads because preparation is fast re
 
 ### `resource-limits.max-workers-for-validator`
 
-Number of goroutines that perform MVCC validation against the database. Each worker calls a stored procedure (`validate_reads_ns_<namespace>`) that checks whether read set versions still match the committed state.
+Number of goroutines that perform MVCC validation against the database. Each worker calls a stored procedure (`vr_<namespace>`) that checks whether read set versions still match the committed state.
 
 Validation is **database-bound** — each call makes at least one database round-trip per namespace in the transaction's read set. Each active validator worker holds a database connection for the duration of its query.
 
@@ -246,7 +246,7 @@ Setting this too low causes transactions to queue at the validator stage while t
 
 ### `resource-limits.max-workers-for-committer`
 
-Number of goroutines that commit validated transactions to the database using stored procedures (`insert_tx_status`, `insert_ns_<namespace>`, `update_ns_<namespace>`). Each commit involves multiple database round-trips within a transaction: writing transaction status, inserting new keys, and updating existing keys.
+Number of goroutines that commit validated transactions to the database using stored procedures (`insert_tx_status`, `iw_<namespace>`, `up_<namespace>`). Each commit involves multiple database round-trips within a transaction: writing transaction status, inserting new keys, and updating existing keys.
 
 The committer is typically the **pipeline bottleneck** because it performs the most database work per transaction. Each active committer worker holds a database connection for the duration of the commit. When transactions complete here, slots are released in the Coordinator's dependency graph and the Sidecar's waiting-txs pool — so committer throughput directly controls how fast the entire pipeline can flow.
 

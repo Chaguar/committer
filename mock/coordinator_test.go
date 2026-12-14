@@ -74,7 +74,7 @@ func TestCoordinatorDisconnectRetiresUnfinishedWork(t *testing.T) {
 		c := NewMockCoordinator()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		first := newCoordinatorTestStream(ctx, "sent", "blocked", "queued")
+		first := newCoordinatorTestStream(ctx, 1, "sent", "blocked", "queued")
 		done := make(chan error, 1)
 		go func() { done <- c.BlockProcessing(first) }()
 
@@ -91,13 +91,25 @@ func TestCoordinatorDisconnectRetiresUnfinishedWork(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, idle.GetValue(), "abandoned work must not hold recovery open")
 
+		cached, err := c.GetTransactionsStatus(t.Context(), &committerpb.TxIDsBatch{
+			TxIds: []string{"sent", "blocked", "queued"},
+		})
+		require.NoError(t, err)
+		require.Len(t, cached.TxResult, 2)
+		require.Equal(t, "sent", cached.TxResult[0].Status.Ref.TxId)
+		require.Equal(t, "blocked", cached.TxResult[1].Status.Ref.TxId)
+		next, err := c.GetNextBlockNumberToCommit(t.Context(), nil)
+		require.NoError(t, err)
+		require.EqualValues(t, 3, next.Number, "recovery must replay the batch with no cached status")
+
 		reconnectCtx, disconnect := context.WithCancel(t.Context())
 		defer disconnect()
-		second := newCoordinatorTestStream(reconnectCtx, "reconnected")
+		second := newCoordinatorTestStream(reconnectCtx, next.Number, "queued")
 		go func() { done <- c.BlockProcessing(second) }()
 		result, ok = second.results.Read()
 		require.True(t, ok)
-		require.Equal(t, "reconnected", result.TxResult[0].Status.Ref.TxId)
+		require.Equal(t, "queued", result.TxResult[0].Status.Ref.TxId)
+		require.EqualValues(t, 3, result.TxResult[0].Status.Ref.BlockNum)
 		disconnect()
 		require.Equal(t, codes.Canceled, status.Code(<-done))
 		require.Zero(t, c.numTxsInProgress.Load())
@@ -130,13 +142,15 @@ type coordinatorTestStream struct {
 	servicepb.Coordinator_BlockProcessingServer
 	ctx     context.Context //nolint:containedctx // Mirrors the context held by a gRPC stream.
 	txIDs   []string
+	next    uint64
 	results channel.ReaderWriter[*servicepb.TxStatusBatch]
 }
 
-func newCoordinatorTestStream(ctx context.Context, txIDs ...string) *coordinatorTestStream {
+func newCoordinatorTestStream(ctx context.Context, firstBlock uint64, txIDs ...string) *coordinatorTestStream {
 	return &coordinatorTestStream{
 		ctx:     ctx,
 		txIDs:   txIDs,
+		next:    firstBlock,
 		results: channel.Make[*servicepb.TxStatusBatch](ctx, 0),
 	}
 }
@@ -152,9 +166,9 @@ func (s *coordinatorTestStream) Recv() (*servicepb.CoordinatorBatch, error) {
 	}
 	txID := s.txIDs[0]
 	s.txIDs = s.txIDs[1:]
-	return &servicepb.CoordinatorBatch{
-		Txs: []*servicepb.TxWithRef{{Ref: committerpb.NewTxRef(txID, 1, 0)}},
-	}, nil
+	ref := committerpb.NewTxRef(txID, s.next, 0)
+	s.next++
+	return &servicepb.CoordinatorBatch{Txs: []*servicepb.TxWithRef{{Ref: ref}}}, nil
 }
 
 func (s *coordinatorTestStream) Send(batch *servicepb.TxStatusBatch) error {

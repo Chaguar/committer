@@ -149,18 +149,6 @@ func (c *Coordinator) receiveBlocks(
 			return received, errors.Wrap(err, "receive block failed")
 		}
 
-		// A batch never moves the counter backwards, and an empty batch (a block without
-		// data) carries no block number. SetLastCommittedBlockNumber may still lower it,
-		// as the real coordinator reports the committed block, not the received one.
-		next := c.nextBlock.Load()
-		if len(block.Txs) > 0 {
-			next = max(next, block.Txs[len(block.Txs)-1].Ref.BlockNum+1)
-		}
-		if len(block.Rejected) > 0 {
-			next = max(next, block.Rejected[len(block.Rejected)-1].Ref.BlockNum+1)
-		}
-		c.nextBlock.Store(next)
-
 		logger.Debugf("Received batch with %d transactions", len(block.Txs))
 		count := int32(len(block.Txs) + len(block.Rejected)) //nolint:gosec
 		received += count
@@ -201,11 +189,19 @@ func (c *Coordinator) sendTxsValidationStatus(
 				Status: committerpb.Status_COMMITTED,
 			})
 		}
+		var nextBlock uint64
+		for _, result := range info {
+			nextBlock = max(nextBlock, result.Ref.BlockNum+1)
+		}
 		rand.Shuffle(len(info), func(i, j int) { info[i], info[j] = info[j], info[i] })
 
 		for len(info) > 0 {
 			chunkSize := utils.RandIntN(uint64(len(info))) + 1
-			if err := c.sendTxsStatusChunk(stream, info[:chunkSize]); err != nil {
+			var nextBlockAfterChunk uint64
+			if chunkSize == uint64(len(info)) {
+				nextBlockAfterChunk = nextBlock
+			}
+			if err := c.sendTxsStatusChunk(stream, info[:chunkSize], nextBlockAfterChunk); err != nil {
 				return sent, err
 			}
 			count := int32(chunkSize) //nolint:gosec
@@ -220,6 +216,7 @@ func (c *Coordinator) sendTxsValidationStatus(
 func (c *Coordinator) sendTxsStatusChunk(
 	stream servicepb.Coordinator_BlockProcessingServer,
 	txs []*committerpb.TxStatus,
+	nextBlock uint64,
 ) error {
 	b := &servicepb.TxStatusBatch{
 		TxResult: make([]*servicepb.TxResult, len(txs)),
@@ -230,6 +227,13 @@ func (c *Coordinator) sendTxsStatusChunk(
 		s := committerpb.NewTxStatusFromRef(info.Ref, info.Status)
 		b.TxResult[i] = &servicepb.TxResult{Status: s}
 		c.txsStatus.addIfNotExist(info.Ref.TxId, s)
+	}
+	// Sidecar recovery reads the cache, so publish the height once the whole batch is
+	// cached, even if the last status send fails. Non-final chunks pass zero.
+	for current := c.nextBlock.Load(); nextBlock > current; current = c.nextBlock.Load() {
+		if c.nextBlock.CompareAndSwap(current, nextBlock) {
+			break
+		}
 	}
 	if err := stream.Send(b); err != nil {
 		return errors.Wrap(err, "failed to send status")

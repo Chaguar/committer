@@ -120,20 +120,15 @@ func (c *Coordinator) BlockProcessing(stream servicepb.Coordinator_BlockProcessi
 
 	g, gCtx := errgroup.WithContext(stream.Context())
 	blockQueue := channel.Make[*servicepb.CoordinatorBatch](gCtx, 1000)
-	var received, sent int32
 	g.Go(func() error {
-		count, err := c.receiveBlocks(gCtx, stream, blockQueue)
-		received = count
-		return err
+		return c.receiveBlocks(gCtx, stream, blockQueue)
 	})
 	g.Go(func() error {
-		count, err := c.sendTxsValidationStatus(gCtx, stream, blockQueue)
-		sent = count
-		return err
+		return c.sendTxsValidationStatus(gCtx, stream, blockQueue)
 	})
 	err := g.Wait()
 	// The queue and any unfinished sends belong to this stream and cannot survive it.
-	c.numTxsInProgress.Add(-(received - sent))
+	c.numTxsInProgress.Store(0)
 	return grpcerror.WrapCancelled(err)
 }
 
@@ -141,31 +136,28 @@ func (c *Coordinator) receiveBlocks(
 	ctx context.Context,
 	stream servicepb.Coordinator_BlockProcessingServer,
 	blockQueue channel.Writer[*servicepb.CoordinatorBatch],
-) (int32, error) {
-	var received int32
+) error {
 	for ctx.Err() == nil {
 		block, err := stream.Recv()
 		if err != nil {
-			return received, errors.Wrap(err, "receive block failed")
+			return errors.Wrap(err, "receive block failed")
 		}
 
 		logger.Debugf("Received batch with %d transactions", len(block.Txs))
 		count := int32(len(block.Txs) + len(block.Rejected)) //nolint:gosec
-		received += count
 		c.numTxsInProgress.Add(count)
 		if !blockQueue.Write(block) {
 			break
 		}
 	}
-	return received, errors.Wrap(ctx.Err(), "context cancelled")
+	return errors.Wrap(ctx.Err(), "context cancelled")
 }
 
 func (c *Coordinator) sendTxsValidationStatus(
 	ctx context.Context,
 	stream servicepb.Coordinator_BlockProcessingServer,
 	blockQueue channel.Reader[*servicepb.CoordinatorBatch],
-) (int32, error) {
-	var sent int32
+) error {
 	for ctx.Err() == nil {
 		scBlock, ok := blockQueue.Read()
 		if !ok {
@@ -175,7 +167,7 @@ func (c *Coordinator) sendTxsValidationStatus(
 		if latency := c.latency.Load(); latency != nil {
 			select {
 			case <-ctx.Done():
-				return sent, errors.Wrap(ctx.Err(), "context cancelled")
+				return errors.Wrap(ctx.Err(), "context cancelled")
 			case <-time.After(*latency):
 			}
 		}
@@ -202,15 +194,14 @@ func (c *Coordinator) sendTxsValidationStatus(
 				nextBlockAfterChunk = nextBlock
 			}
 			if err := c.sendTxsStatusChunk(stream, info[:chunkSize], nextBlockAfterChunk); err != nil {
-				return sent, err
+				return err
 			}
 			count := int32(chunkSize) //nolint:gosec
-			sent += count
 			c.numTxsInProgress.Add(-count)
 			info = info[chunkSize:]
 		}
 	}
-	return sent, errors.Wrap(ctx.Err(), "context cancelled")
+	return errors.Wrap(ctx.Err(), "context cancelled")
 }
 
 func (c *Coordinator) sendTxsStatusChunk(
@@ -242,8 +233,8 @@ func (c *Coordinator) sendTxsStatusChunk(
 	return nil
 }
 
-// SetTxsInProgress sets the in-progress transaction count. The purpose
-// of this method is to set the count manually for testing purposes.
+// SetTxsInProgress sets a test count while no stream is active. Clear the
+// count before opening a stream so stream teardown only resets its own work.
 func (c *Coordinator) SetTxsInProgress(count int32) {
 	c.numTxsInProgress.Store(count)
 }

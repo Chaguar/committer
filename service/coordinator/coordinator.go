@@ -313,8 +313,9 @@ func (c *Service) NoPendingTransactionProcessing(
 	}
 	defer c.streamActive.Unlock()
 
-	// VC writers can enqueue after drain returns. Those results still count as
-	// in progress until another poll drains them.
+	// A VC writer may enqueue after drain returns. Enqueuing does not change
+	// numTxsInProgress, so those results keep remaining above zero until a later
+	// poll drains them.
 	remaining := c.numTxsInProgress.Add(-c.queues.vcServiceToCoordinatorTxStatus.drain())
 	return wrapperspb.Bool(remaining == 0), nil
 }

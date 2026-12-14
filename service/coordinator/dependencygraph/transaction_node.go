@@ -192,7 +192,8 @@ func readAndWriteKeys(txNamespaces []*applicationpb.TxNamespace) readWriteKeys {
 		// allows a transaction to write data in ns1, read ns1's policy, and update
 		// ns2's policy. The graph normally adds a read of ns1's policy to order
 		// data writes against policy changes. If the transaction already reads
-		// (_meta, ns1), skip the extra read so the graph tracks that key only once.
+		// (_meta, ns1), skip the extra read to preserve keyToTransactions.remove's
+		// unique-key requirement.
 		_, alreadyReadsPolicy := explicitMetaReads[ns.NsId]
 		if !alreadyReadsPolicy && !committerpb.IsSystemNamespace(ns.NsId) {
 			readOnlyKeys = append(readOnlyKeys, constructCompositeKey(committerpb.MetaNamespaceID, []byte(ns.NsId)))

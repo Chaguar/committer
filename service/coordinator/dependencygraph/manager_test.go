@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	"github.com/stretchr/testify/assert"
@@ -245,77 +246,6 @@ func TestManagersWaitForPolicyReader(t *testing.T) {
 	}
 }
 
-func checkManagerWaitsForPolicyReader(t *testing.T, kind string) {
-	t.Helper()
-	in := make(chan *TransactionBatch, 1)
-	out := make(chan TxNodeBatch, 1)
-	outSets := make(chan []ExecutionLevels, 1)
-	completed := make(chan TxNodeBatch, 1)
-	if kind == managerKindConflictSet {
-		m := NewConflictSetManager(&ConflictSetParameters{
-			IncomingTxs:                 in,
-			OutgoingDepFreeConflictSets: outSets,
-			IncomingCompletedTxs:        completed,
-			NumOfLocalDepConstructors:   1,
-			WaitingTxsLimit:             10,
-			PrometheusMetricsProvider:   monitoring.NewProvider(),
-		})
-		test.RunServiceForTest(t.Context(), t, func(ctx context.Context) error {
-			m.Run(ctx)
-			return nil
-		}, nil)
-	} else {
-		startManager(t, kind, &Parameters{
-			IncomingTxs:               in,
-			OutgoingDepFreeTxsNode:    out,
-			IncomingValidatedTxsNode:  completed,
-			NumOfLocalDepConstructors: 1,
-			WaitingTxsLimit:           10,
-			PrometheusMetricsProvider: monitoring.NewProvider(),
-		})
-	}
-
-	readReady := func(expected *servicepb.TxWithRef) TxNodeBatch {
-		t.Helper()
-		var ready TxNodeBatch
-		select {
-		case ready = <-out:
-		case sets := <-outSets:
-			require.Len(t, sets, 1)
-			ready = slices.Concat(sets[0]...)
-		default:
-			t.Fatal("expected a ready transaction")
-		}
-		require.Len(t, ready, 1)
-		require.Same(t, expected, ready[0].VerifierTx)
-		return ready
-	}
-
-	// Both transactions read the same policy: one explicitly, one through its application write.
-	policyKey := [][]byte{[]byte(nsID1ForTest)}
-	explicit := createTxForTest(t, 0, committerpb.MetaNamespaceID, policyKey, [][]byte{[]byte("other")}, nil)
-	implicit := createTxForTest(t, 1, nsID1ForTest, nil, nil, [][]byte{[]byte("balance")})
-	update := createTxForTest(t, 2, committerpb.MetaNamespaceID, nil, policyKey, nil)
-
-	in <- &TransactionBatch{ID: 1, Txs: []*servicepb.TxWithRef{explicit}}
-	synctest.Wait()
-	explicitNode := readReady(explicit)
-	in <- &TransactionBatch{ID: 2, Txs: []*servicepb.TxWithRef{implicit}}
-	synctest.Wait()
-	implicitNode := readReady(implicit)
-
-	completed <- explicitNode
-	synctest.Wait()
-	in <- &TransactionBatch{ID: 3, Txs: []*servicepb.TxWithRef{update}}
-	synctest.Wait()
-	require.Empty(t, out, "policy update must wait for the in-flight reader")
-	require.Empty(t, outSets, "policy update must wait for the in-flight reader")
-
-	completed <- implicitNode
-	synctest.Wait()
-	readReady(update)
-}
-
 func TestDependencyGraphManager(t *testing.T) {
 	t.Parallel()
 
@@ -519,6 +449,81 @@ func TestDependencyGraphManager(t *testing.T) {
 			ensureWaitingTXsLimit(t, metrics, 0)
 		})
 	}
+}
+
+func checkManagerWaitsForPolicyReader(t *testing.T, kind string) {
+	t.Helper()
+	in := make(chan *TransactionBatch, 1)
+	out := make(chan TxNodeBatch, 1)
+	outSets := make(chan []ExecutionLevels, 1)
+	completed := make(chan TxNodeBatch, 1)
+	if kind == managerKindConflictSet {
+		m := NewConflictSetManager(&ConflictSetParameters{
+			IncomingTxs:                 in,
+			OutgoingDepFreeConflictSets: outSets,
+			IncomingCompletedTxs:        completed,
+			NumOfLocalDepConstructors:   1,
+			WaitingTxsLimit:             10,
+			PrometheusMetricsProvider:   monitoring.NewProvider(),
+		})
+		test.RunServiceForTest(t.Context(), t, func(ctx context.Context) error {
+			m.Run(ctx)
+			return nil
+		}, nil)
+	} else {
+		startManager(t, kind, &Parameters{
+			IncomingTxs:               in,
+			OutgoingDepFreeTxsNode:    out,
+			IncomingValidatedTxsNode:  completed,
+			NumOfLocalDepConstructors: 1,
+			WaitingTxsLimit:           10,
+			PrometheusMetricsProvider: monitoring.NewProvider(),
+		})
+	}
+
+	readReady := func(expected *servicepb.TxWithRef) TxNodeBatch {
+		t.Helper()
+		var ready TxNodeBatch
+		select {
+		case ready = <-out:
+		case sets := <-outSets:
+			require.Len(t, sets, 1)
+			ready = slices.Concat(sets[0]...)
+		default:
+			t.Fatal("expected a ready transaction")
+		}
+		require.Len(t, ready, 1)
+		require.Same(t, expected, ready[0].VerifierTx)
+		return ready
+	}
+
+	// Without deduplication, the explicit reader's ns1 write adds a second read of the same policy (#934).
+	policyKey := [][]byte{[]byte(nsID1ForTest)}
+	explicit := createTxForTest(t, 0, committerpb.MetaNamespaceID, policyKey, [][]byte{[]byte("other")}, nil)
+	explicit.Content.Namespaces = append(explicit.Content.Namespaces, &applicationpb.TxNamespace{
+		NsId:        nsID1ForTest,
+		BlindWrites: []*applicationpb.Write{{Key: []byte("deposit")}},
+	})
+	implicit := createTxForTest(t, 1, nsID1ForTest, nil, nil, [][]byte{[]byte("balance")})
+	update := createTxForTest(t, 2, committerpb.MetaNamespaceID, nil, policyKey, nil)
+
+	in <- &TransactionBatch{ID: 1, Txs: []*servicepb.TxWithRef{explicit}}
+	synctest.Wait()
+	explicitNode := readReady(explicit)
+	in <- &TransactionBatch{ID: 2, Txs: []*servicepb.TxWithRef{implicit}}
+	synctest.Wait()
+	implicitNode := readReady(implicit)
+
+	completed <- explicitNode
+	synctest.Wait()
+	in <- &TransactionBatch{ID: 3, Txs: []*servicepb.TxWithRef{update}}
+	synctest.Wait()
+	require.Empty(t, out, "policy update must wait for the in-flight reader")
+	require.Empty(t, outSets, "policy update must wait for the in-flight reader")
+
+	completed <- implicitNode
+	synctest.Wait()
+	readReady(update)
 }
 
 func ensureWaitingTXsLimit(t *testing.T, metrics *perfMetrics, expectedValue int) {

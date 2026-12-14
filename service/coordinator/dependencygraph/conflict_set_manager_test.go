@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/utils/channel"
 	promgo "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Chaguar/committer/api/servicepb"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/monitoring"
 	"github.com/Chaguar/committer/utils/test"
 )

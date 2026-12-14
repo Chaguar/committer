@@ -12,11 +12,11 @@ import (
 
 	"github.com/Chaguar/common/common/ledger/blkstorage"
 	"github.com/Chaguar/common/common/ledger/blockledger/fileledger"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/cockroachdb/errors"
 	"github.com/hyperledger/fabric-lib-go/common/metrics/disabled"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
 
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/monitoring/promutil"
 )
 

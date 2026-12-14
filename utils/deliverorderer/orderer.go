@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/types"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/Chaguar/common/utils/retry"
 	"github.com/cockroachdb/errors"
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
@@ -24,7 +25,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/Chaguar/committer/utils"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/connection"
 	"github.com/Chaguar/committer/utils/deliver"
 	"github.com/Chaguar/committer/utils/monitoring"

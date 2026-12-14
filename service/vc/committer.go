@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/Chaguar/common/utils/retry"
 	"github.com/cockroachdb/errors"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/Chaguar/committer/api/servicepb"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/monitoring/promutil"
 )
 

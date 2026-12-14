@@ -13,6 +13,7 @@ import (
 
 	"github.com/Chaguar/common/api/committerpb"
 	"github.com/Chaguar/common/protoutil"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
 	ab "github.com/hyperledger/fabric-protos-go-apiv2/orderer"
 	"github.com/hyperledger/fabric-protos-go-apiv2/peer"
@@ -20,7 +21,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/connection"
 	"github.com/Chaguar/committer/utils/serve"
 	"github.com/Chaguar/committer/utils/test"

@@ -15,6 +15,7 @@ import (
 	commontypes "github.com/Chaguar/common/api/types"
 	"github.com/Chaguar/common/common/channelconfig"
 	"github.com/Chaguar/common/tools/cryptogen"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/Chaguar/common/utils/retry"
 	"github.com/Chaguar/common/utils/testcrypto"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
@@ -22,7 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Chaguar/committer/loadgen/workload"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/connection"
 	"github.com/Chaguar/committer/utils/ordererdial"
 	"github.com/Chaguar/committer/utils/serialization"

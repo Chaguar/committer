@@ -13,6 +13,7 @@ import (
 
 	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/cockroachdb/errors"
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	"golang.org/x/sync/errgroup"
@@ -22,7 +23,6 @@ import (
 
 	"github.com/Chaguar/committer/api/servicepb"
 	"github.com/Chaguar/committer/utils"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/grpcerror"
 	"github.com/Chaguar/committer/utils/monitoring"
 	"github.com/Chaguar/committer/utils/monitoring/promutil"

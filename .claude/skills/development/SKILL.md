@@ -85,8 +85,8 @@ most common review rejection:
 | Need | Use | Package |
 |------|-----|---------|
 | Spawn goroutines & wait | `errgroup.WithContext` | `golang.org/x/sync/errgroup` |
-| Move data over a channel safely | `channel.NewReader/NewWriter/Make` | `utils/channel` |
-| Signal / wait for readiness | `channel.NewReady` | `utils/channel` |
+| Move data over a channel safely | `channel.NewReader/NewWriter/Make` | `github.com/Chaguar/common/utils/channel` |
+| Signal / wait for readiness | `channel.NewReady` | `github.com/Chaguar/common/utils/channel` |
 | Bounded in-flight work (semaphore) | `Slots` | `utils/slots.go` |
 | Typed concurrent map | `SyncMap[K,V]` | `utils/sync_map.go` |
 | Create/originate/wrap errors | `errors.New/Newf/Wrap/Wrapf` | `github.com/cockroachdb/errors` |
@@ -267,7 +267,7 @@ the Go 1.25 method form `wg.Go(func(){...})` and collect errors with `errors.Joi
 Raw channels are for data flow between pipeline stages. Never `select` on a raw channel
 plus `ctx.Done()` by hand; wrap it in `channel.NewReader`/`NewWriter`/`Make` so the
 operation releases immediately on cancellation and the system never hangs on shutdown
-(76+ call sites; rationale in `utils/channel/reader_writer.go:14`).
+(76+ call sites; rationale in `reader_writer.go` of `github.com/Chaguar/common/utils/channel`).
 
 ```go
 incoming := channel.NewReader(ctx, c.incomingValidatedTransactions)

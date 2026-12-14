@@ -13,6 +13,7 @@ import (
 
 	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/Chaguar/common/utils/testcrypto"
 	"github.com/stretchr/testify/require"
 
@@ -20,7 +21,6 @@ import (
 	"github.com/Chaguar/committer/integration/runner"
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/mock"
-	"github.com/Chaguar/committer/utils/channel"
 )
 
 const blockSize = 1

@@ -10,11 +10,11 @@ import (
 	"context"
 
 	"github.com/Chaguar/common/api/applicationpb"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/cockroachdb/errors"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/Chaguar/committer/api/servicepb"
-	"github.com/Chaguar/committer/utils/channel"
 )
 
 type (

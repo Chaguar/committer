@@ -18,6 +18,7 @@ import (
 	"github.com/Chaguar/common/common/ledger/blockledger"
 	"github.com/Chaguar/common/common/util"
 	"github.com/Chaguar/common/protoutil"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/Chaguar/common/utils/retry"
 	"github.com/cockroachdb/errors"
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
@@ -34,7 +35,6 @@ import (
 
 	"github.com/Chaguar/committer/api/servicepb"
 	"github.com/Chaguar/committer/utils"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/connection"
 	"github.com/Chaguar/committer/utils/deliverorderer"
 	"github.com/Chaguar/committer/utils/grpcerror"

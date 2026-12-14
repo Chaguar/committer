@@ -24,7 +24,7 @@ import (
 
 // maxNamespaceIDLength defines the maximum number of characters allowed for namespace IDs.
 // PostgreSQL limits identifiers to NAMEDATALEN-1, where NAMEDATALEN=64.
-// The 55-byte cap leaves 8 bytes for SQL identifier affixes.
+// The primary-key index ns_<id>_pkey uses 8 bytes of affixes, leaving 55 bytes for the ID.
 // See: https://www.postgresql.org/docs/current/sql-syntax-lexical.html
 const maxNamespaceIDLength = 55
 

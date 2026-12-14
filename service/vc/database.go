@@ -123,7 +123,7 @@ func (d *database) validateNamespaceReads(
 	nsID string,
 	r *reads,
 ) (*reads /* read conflicts */, error) {
-	// For each namespace nsID, we use the vr_<nsID> function to validate
+	// For each namespace nsID, we use the val_ns_<nsID> function to validate
 	// the reads. This function returns the keys and versions of the conflicting reads.
 	// Note that we have a table per namespace.
 	// We have a validate function per namespace so that we can use the static SQL

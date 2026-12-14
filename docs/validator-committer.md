@@ -113,9 +113,9 @@ To optimize performance and minimize network round-trips, the VC service relies 
 | Procedure Name                      | Description                                                                                                                                                             |
 | :---------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `insert_tx_status`                  | Stores transaction statuses in bulk. On a primary key violation (duplicate `tx_id`), it returns the violating `tx_id`.                                                    |
-| `vr_${NAMESPACE_ID}`                | Performs MVCC validation for a batch of reads within a specific namespace. It returns the indices of keys whose committed version differs from the passed version.         |
-| `up_${NAMESPACE_ID}`                | Updates existing keys within a namespace with new values and versions.                                                                                                  |
-| `iw_${NAMESPACE_ID}`                | Inserts new key-value pairs into a namespace. If a key already exists (violating the primary key constraint), it returns the keys that caused the violation.                 |
+| `val_ns_${NAMESPACE_ID}`            | Performs MVCC validation for a batch of reads within a specific namespace. It returns the indices of keys whose committed version differs from the passed version.         |
+| `upd_ns_${NAMESPACE_ID}`            | Updates existing keys within a namespace with new values and versions.                                                                                                  |
+| `ins_ns_${NAMESPACE_ID}`            | Inserts new key-value pairs into a namespace. If a key already exists (violating the primary key constraint), it returns the keys that caused the violation.                 |
 
 Note: `${NAMESPACE_ID}` is a placeholder that is replaced with the actual namespace ID at runtime to invoke the correct procedure for a given data partition.
 
@@ -362,9 +362,9 @@ type statesToBeCommitted struct {
 ```
 
 **d. Committing to Database:** The committer executes the database transactions to apply the writes. `updateWrites` are applied via the 
-`up_${NAMESPACE_ID}` procedure, while `newWrites` are processed by the `iw_${NAMESPACE_ID}` procedure. Concurrently,
+`upd_ns_${NAMESPACE_ID}` procedure, while `newWrites` are processed by the `ins_ns_${NAMESPACE_ID}` procedure. Concurrently,
 the transaction statuses from the `batchStatus` are recorded in the `tx_status` table using the `insert_tx_status` stored procedure. 
-Both `iw_${NAMESPACE_ID}` (for `newWrites`) and `insert_tx_status` can return violating states due to primary key constraint violations.
+Both `ins_ns_${NAMESPACE_ID}` (for `newWrites`) and `insert_tx_status` can return violating states due to primary key constraint violations.
 If this happens, the writes and/or statuses for the corresponding transactions are removed from the batch, their statuses are updated 
 (e.g., to reflect a duplicate), and the commit is retried with the modified, smaller batch. This retry loop continues until the commit succeeds.
 

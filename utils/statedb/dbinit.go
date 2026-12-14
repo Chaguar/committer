@@ -37,11 +37,11 @@ const (
 	// Short routine prefixes leave room for full namespace IDs in the 63-byte SQL identifier limit.
 
 	// ValidateReadsFuncTempl names the namespace read-validation function.
-	ValidateReadsFuncTempl = "vr_" + nsIDTemplatePlaceholder
+	ValidateReadsFuncTempl = "val_ns_" + nsIDTemplatePlaceholder
 	// InsertStatesFuncTempl names the namespace insert function.
-	InsertStatesFuncTempl = "iw_" + nsIDTemplatePlaceholder
+	InsertStatesFuncTempl = "ins_ns_" + nsIDTemplatePlaceholder
 	// UpdateStatesFuncTempl names the namespace update function.
-	UpdateStatesFuncTempl = "up_" + nsIDTemplatePlaceholder
+	UpdateStatesFuncTempl = "upd_ns_" + nsIDTemplatePlaceholder
 
 	// TxStatusTableName is the name of the system table holding per-transaction status.
 	TxStatusTableName = "tx_status"

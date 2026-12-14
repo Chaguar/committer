@@ -135,7 +135,7 @@ func TestNamespaceSQLIdentifierLength(t *testing.T) {
 		names = append(names, match[1])
 	}
 	tableName := statedb.TableName(nsID)
-	require.ElementsMatch(t, []string{tableName, "vr_" + nsID, "iw_" + nsID, "up_" + nsID}, names)
+	require.ElementsMatch(t, []string{tableName, "val_ns_" + nsID, "ins_ns_" + nsID, "upd_ns_" + nsID}, names)
 
 	// The PRIMARY KEY declaration also generates a schema-scoped index name.
 	require.LessOrEqual(t, len(tableName+"_pkey"), 63)

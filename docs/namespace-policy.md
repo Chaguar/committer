@@ -373,5 +373,7 @@ Namespace IDs must satisfy the following constraints:
 | **Pattern**            | `^[a-z0-9_]+$`                                               |
 | **Reserved names**     | `_meta` and `_config` cannot be used as namespace IDs         |
 
-The 55-character limit leaves 8 bytes for affixes (including separators) in the
-63-byte database identifier limit. Namespace IDs are ASCII, so each character is one byte.
+The primary-key index `ns_<id>_pkey` uses 3 bytes for `ns_` and 5 for `_pkey`, leaving
+55 bytes for the namespace ID under the 63-byte database identifier limit. Namespace IDs
+are ASCII, so each character is one byte. Routine prefixes use 7 bytes and are not the
+limiting identifier.

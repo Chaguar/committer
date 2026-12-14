@@ -33,7 +33,7 @@ func TestTablesAndMethods(t *testing.T) {
 		"ns__meta", "ns__config", "ns__snapshot", "ns__checkpoint",
 		"ns_a", "ns_b",
 	}
-	expectedMethodsPerNamespace := []string{"iw_", "up_", "vr_"}
+	expectedMethodsPerNamespace := []string{"ins_ns_", "upd_ns_", "val_ns_"}
 	expectedMethods := []string{"insert_tx_status"}
 	for _, table := range expectedTables {
 		if !strings.HasPrefix(table, "ns_") {

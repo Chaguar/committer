@@ -576,6 +576,63 @@ func TestCheckMetaNamespaceThresholdKey(t *testing.T) {
 	}
 }
 
+func TestNamespacePolicyUpdateWithDataWrite(t *testing.T) {
+	t.Parallel()
+
+	const userNamespace = "ns1"
+	for _, tc := range []struct {
+		name          string
+		updatedNS     string
+		policyVersion *uint64
+		userFirst     bool
+		useReadWrite  bool
+		want          committerpb.Status
+	}{
+		{name: "different namespace", updatedNS: "ns2", want: statusNotYetValidated},
+		{
+			name:      "create policy and blind write in the same namespace",
+			updatedNS: userNamespace,
+			want:      committerpb.Status_MALFORMED_NAMESPACE_POLICY_UPDATE_WITH_DATA_WRITE,
+		},
+		{
+			name:          "read-write before updating existing policy in the same namespace",
+			updatedNS:     userNamespace,
+			policyVersion: new(uint64(0)),
+			userFirst:     true,
+			useReadWrite:  true,
+			want:          committerpb.Status_MALFORMED_NAMESPACE_POLICY_UPDATE_WITH_DATA_WRITE,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			meta := &applicationpb.TxNamespace{
+				NsId: committerpb.MetaNamespaceID,
+				ReadWrites: []*applicationpb.ReadWrite{{
+					Key:     []byte(tc.updatedNS),
+					Version: tc.policyVersion,
+					Value:   defaultNsValidPolicy(),
+				}},
+			}
+			if tc.updatedNS != userNamespace {
+				meta.ReadsOnly = []*applicationpb.Read{{Key: []byte(userNamespace)}}
+			}
+			user := &applicationpb.TxNamespace{NsId: userNamespace}
+			if tc.useReadWrite {
+				user.ReadWrites = []*applicationpb.ReadWrite{{Key: []byte("balance")}}
+			} else {
+				user.BlindWrites = []*applicationpb.Write{{Key: []byte("balance")}}
+			}
+			namespaces := []*applicationpb.TxNamespace{meta, user}
+			if tc.userFirst {
+				namespaces[0], namespaces[1] = namespaces[1], namespaces[0]
+			}
+			tx := &applicationpb.Tx{Namespaces: namespaces, Endorsements: dummyEndorsements(len(namespaces))}
+			require.Equal(t, tc.want, verifyTxForm(tx))
+		})
+	}
+}
+
 func TestCheckpointValueForm(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

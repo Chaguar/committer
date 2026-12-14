@@ -123,7 +123,6 @@ func TestTxStatusQueueDrain(t *testing.T) {
 		require.Equal(t, 2, queue.len())
 
 		require.Equal(t, int32(5), queue.drain())
-
 		require.Zero(t, queue.len())
 
 		// Draining again is a no-op.

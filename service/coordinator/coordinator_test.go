@@ -1003,11 +1003,12 @@ func TestCoordinatorDisconnectDuringAdmission(t *testing.T) {
 						WaitingTxsLimit:           4,
 						ChunkSize:                 1,
 					},
+					// No verifier endpoint keeps the preliminary-reject queue unbuffered; one VC
+					// endpoint gives the status queue one slot, so a status can queue while disconnected.
+					ValidatorCommitter:            connection.MultiClientConfig{Endpoints: []*connection.Endpoint{{}}},
 					ChannelBufferSizePerGoroutine: 1,
 				})
 				q := c.queues
-				// Leave the preliminary-reject queue unbuffered, but allow VC status to queue while disconnected.
-				q.vcServiceToCoordinatorTxStatus = newTxStatusQueue(1)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				received, statuses := makeTestBlock(tc.graphTx)

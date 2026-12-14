@@ -120,24 +120,33 @@ func (c *Coordinator) BlockProcessing(stream servicepb.Coordinator_BlockProcessi
 
 	g, gCtx := errgroup.WithContext(stream.Context())
 	blockQueue := channel.Make[*servicepb.CoordinatorBatch](gCtx, 1000)
+	var received, sent int32
 	g.Go(func() error {
-		return c.receiveBlocks(gCtx, stream, blockQueue)
+		count, err := c.receiveBlocks(gCtx, stream, blockQueue)
+		received = count
+		return err
 	})
 	g.Go(func() error {
-		return c.sendTxsValidationStatus(gCtx, stream, blockQueue)
+		count, err := c.sendTxsValidationStatus(gCtx, stream, blockQueue)
+		sent = count
+		return err
 	})
-	return grpcerror.WrapCancelled(g.Wait())
+	err := g.Wait()
+	// The queue and any unfinished sends belong to this stream and cannot survive it.
+	c.numTxsInProgress.Add(-(received - sent))
+	return grpcerror.WrapCancelled(err)
 }
 
 func (c *Coordinator) receiveBlocks(
 	ctx context.Context,
 	stream servicepb.Coordinator_BlockProcessingServer,
 	blockQueue channel.Writer[*servicepb.CoordinatorBatch],
-) error {
+) (int32, error) {
+	var received int32
 	for ctx.Err() == nil {
 		block, err := stream.Recv()
 		if err != nil {
-			return errors.Wrap(err, "receive block failed")
+			return received, errors.Wrap(err, "receive block failed")
 		}
 
 		// A batch never moves the counter backwards, and an empty batch (a block without
@@ -153,20 +162,22 @@ func (c *Coordinator) receiveBlocks(
 		c.nextBlock.Store(next)
 
 		logger.Debugf("Received batch with %d transactions", len(block.Txs))
-		// Rejected TXs too: sendTxsStatusChunk decrements by every status it sends.
-		c.numTxsInProgress.Add(int32(len(block.Txs) + len(block.Rejected))) //nolint:gosec
-
-		// send to the validation
-		blockQueue.Write(block)
+		count := int32(len(block.Txs) + len(block.Rejected)) //nolint:gosec
+		received += count
+		c.numTxsInProgress.Add(count)
+		if !blockQueue.Write(block) {
+			break
+		}
 	}
-	return errors.Wrap(ctx.Err(), "context cancelled")
+	return received, errors.Wrap(ctx.Err(), "context cancelled")
 }
 
 func (c *Coordinator) sendTxsValidationStatus(
 	ctx context.Context,
 	stream servicepb.Coordinator_BlockProcessingServer,
 	blockQueue channel.Reader[*servicepb.CoordinatorBatch],
-) error {
+) (int32, error) {
+	var sent int32
 	for ctx.Err() == nil {
 		scBlock, ok := blockQueue.Read()
 		if !ok {
@@ -176,7 +187,7 @@ func (c *Coordinator) sendTxsValidationStatus(
 		if latency := c.latency.Load(); latency != nil {
 			select {
 			case <-ctx.Done():
-				return errors.Wrap(ctx.Err(), "context cancelled")
+				return sent, errors.Wrap(ctx.Err(), "context cancelled")
 			case <-time.After(*latency):
 			}
 		}
@@ -195,12 +206,15 @@ func (c *Coordinator) sendTxsValidationStatus(
 		for len(info) > 0 {
 			chunkSize := utils.RandIntN(uint64(len(info))) + 1
 			if err := c.sendTxsStatusChunk(stream, info[:chunkSize]); err != nil {
-				return err
+				return sent, err
 			}
+			count := int32(chunkSize) //nolint:gosec
+			sent += count
+			c.numTxsInProgress.Add(-count)
 			info = info[chunkSize:]
 		}
 	}
-	return errors.Wrap(ctx.Err(), "context cancelled")
+	return sent, errors.Wrap(ctx.Err(), "context cancelled")
 }
 
 func (c *Coordinator) sendTxsStatusChunk(
@@ -221,7 +235,6 @@ func (c *Coordinator) sendTxsStatusChunk(
 		return errors.Wrap(err, "failed to send status")
 	}
 	logger.Debugf("Sent back batch with %d TXs", len(b.TxResult))
-	c.numTxsInProgress.Add(-int32(len(b.TxResult))) //nolint:gosec
 	return nil
 }
 

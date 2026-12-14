@@ -148,7 +148,7 @@ The primary goal is to organize the reads and writes from all transactions in th
 identifying all invalid transactions if a single read proves invalid.
 * Categorizing all transaction writes into new writes, blind writes, and non-blind writes.
 * Reading each checkpoint transaction's snapshot block number and value once, then passing the candidates to validation.
-  Preparation fails if it cannot decode the checkpoint key.
+  Preparation fails if it cannot decode the checkpoint key or if the value is invalid.
 
 The main data structure produced by this task is `preparedTransactions`:
 
@@ -264,9 +264,10 @@ A wrong block number is bad input, not evidence of a hash mismatch. Anyone who s
 `/Channel/Application/CheckpointEndorsement` can submit a checkpoint. Halting on a wrong block number would let an
 authorized submitter stop the committer, so the VC rejects that transaction instead.
 
-The [sidecar](sidecar.md) validates checkpoint write count, key, and value. The VC relies on those format
-checks but still decodes the key to obtain the snapshot height. It fails the batch if decoding fails or if
-more than one candidate targets the open snapshot. The snapshot record decoder also rejects unknown statuses.
+The [sidecar](sidecar.md) validates checkpoint write count, key, and value. The VC also fails the batch if
+it cannot decode the key or if the value is invalid. An invalid value must not be mistaken for a digest mismatch.
+Validation fails the batch if more than one eligible candidate targets the open snapshot. The snapshot record
+decoder also rejects unknown statuses.
 
 Before saving a hash-mismatch diagnostic, the VC checks that the snapshot still has the status it read earlier.
 If the status changed, it checks the snapshot again instead of restoring the old status or sending `HALT`

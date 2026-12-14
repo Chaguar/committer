@@ -462,10 +462,13 @@ func checkpointWritesInBatch(prepTx *preparedTransactions) (map[TxID]*checkpoint
 		if w.empty() {
 			continue
 		}
-		// Sidecar validates the single write and its value; VC needs the decoded snapshot height.
 		blockNum, err := servicepb.BlockNumFromCheckpointKey(w.keys[0])
 		if err != nil {
 			return nil, fmt.Errorf("checkpoint TX %s has an undecodable key: %w", txID, err)
+		}
+		// A malformed value that bypasses sidecar validation must not reach digest comparison.
+		if !servicepb.IsValidCheckpointValue(w.values[0]) {
+			return nil, errors.Newf("checkpoint TX %s has an invalid value", txID)
 		}
 		if checkpoints == nil {
 			checkpoints = make(map[TxID]*checkpointTx)

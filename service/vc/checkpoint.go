@@ -72,9 +72,6 @@ func (d *database) validateCheckpoints(
 func (d *database) selectCheckpoint(
 	ctx context.Context, vTx *validatedTransactions, candidates map[TxID]*checkpointTx,
 ) (*checkpointTx, *committerpb.SnapshotState, error) {
-	if len(candidates) == 0 {
-		return nil, nil, nil
-	}
 	txIDs := make([][]byte, 0, len(candidates))
 	for id := range candidates {
 		if _, ok := vTx.newWrites[id]; !ok {
@@ -111,12 +108,12 @@ func checkpointForOpenSnapshot(
 	var selected *checkpointTx
 	for id, cp := range candidates {
 		if !targetsOpenSnapshot(cp, state) {
-			logger.Warnf("Rejecting checkpoint TX [%s]: no open snapshot at block [%d]", id, cp.snapshotBlockNum)
+			logCheckpointRejection(cp, state)
 			vTx.updateInvalidTxs([]TxID{id}, committerpb.Status_REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT)
 			continue
 		}
 		if selected != nil {
-			// Same-key checkpoints should be ordered upstream; never choose by map iteration order.
+			// The coordinator orders identical keys; never choose a candidate by map iteration order.
 			return nil, errors.Newf("multiple eligible checkpoints for snapshot block %d", cp.snapshotBlockNum)
 		}
 		selected = cp
@@ -130,6 +127,7 @@ func (d *database) verifyCheckpoint(
 ) (checkpointVerdict, error) {
 	switch {
 	case !targetsOpenSnapshot(cp, state):
+		logCheckpointRejection(cp, state)
 		return checkpointVerdict{rejectStatus: committerpb.Status_REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT}, nil
 	case cp.terminalStatus() == committerpb.SnapshotState_ABORTED:
 		return checkpointVerdict{}, nil
@@ -197,4 +195,18 @@ func (cp *checkpointTx) feedback(
 func targetsOpenSnapshot(cp *checkpointTx, state *committerpb.SnapshotState) bool {
 	return state != nil && state.TxRef != nil && state.TxRef.BlockNum == cp.snapshotBlockNum &&
 		state.Status != committerpb.SnapshotState_CHECKPOINTED && state.Status != committerpb.SnapshotState_ABORTED
+}
+
+func logCheckpointRejection(cp *checkpointTx, state *committerpb.SnapshotState) {
+	switch {
+	case state == nil || state.TxRef == nil:
+		logger.Warnf("Rejecting checkpoint TX [%s] for block [%d]: no snapshot record exists to close",
+			cp.txID, cp.snapshotBlockNum)
+	case state.TxRef.BlockNum != cp.snapshotBlockNum:
+		logger.Warnf("Rejecting checkpoint TX [%s] for block [%d]: latest snapshot is at block [%d] (status %s)",
+			cp.txID, cp.snapshotBlockNum, state.TxRef.BlockNum, state.Status)
+	default:
+		logger.Warnf("Rejecting checkpoint TX [%s] for block [%d]: snapshot is already %s",
+			cp.txID, cp.snapshotBlockNum, state.Status)
+	}
 }

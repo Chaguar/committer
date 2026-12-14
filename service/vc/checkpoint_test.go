@@ -202,19 +202,136 @@ func TestRejectCheckpointWithoutSnapshotRecord(t *testing.T) {
 
 func TestVCValidatesMultipleCheckpointsInOneBatch(t *testing.T) {
 	t.Parallel()
+	const openBlock = 100
+	const staleBlock = 90
 	digest := checkpointDigest("checkpoint digest")
+	snapshot := committerpb.NewTxRef("open-snapshot", openBlock, 0)
+	current := committerpb.NewTxRef("current-checkpoint", 101, 0)
+	other := committerpb.NewTxRef("other-checkpoint", 101, 1)
+	ordinary := committerpb.NewTxRef("ordinary", 101, 2)
+	stale := committerpb.NewTxStatusFromRef(other, committerpb.Status_REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT)
+	committed := committerpb.NewTxStatusFromRef(current, committerpb.Status_COMMITTED)
+	checkpointRow := map[string]*ValueVersion{string(servicepb.CheckpointKey(openBlock)): {Value: digest}}
 	for _, tc := range []struct {
-		name        string
-		localDigest []byte
+		name           string
+		localDigest    []byte
+		otherTarget    uint64
+		storedStatus   *committerpb.TxStatus
+		wantStatuses   []*committerpb.TxStatus
+		wantFeedback   *servicepb.CheckpointFeedback
+		wantSnapshot   committerpb.SnapshotState_Status
+		wantCheckpoint map[string]*ValueVersion
 	}{
-		{name: "commits matching checkpoint", localDigest: digest},
-		{name: "holds current checkpoint without a local digest"},
+		{
+			name: "commits matching checkpoint", localDigest: digest, otherTarget: staleBlock,
+			wantStatuses:   []*committerpb.TxStatus{committed, stale},
+			wantSnapshot:   committerpb.SnapshotState_CHECKPOINTED,
+			wantCheckpoint: checkpointRow,
+		},
+		{
+			name: "holds checkpoint without a local digest", otherTarget: staleBlock,
+			wantStatuses: []*committerpb.TxStatus{stale},
+			wantFeedback: wantFeedback(servicepb.CheckpointFeedback_HOLD, current, openBlock),
+			wantSnapshot: committerpb.SnapshotState_PENDING, wantCheckpoint: map[string]*ValueVersion{},
+		},
+		{
+			// A checkpoint rejected before its target became the latest snapshot is now replayed.
+			// Without the status filter, it would compete with the fresh candidate for that snapshot.
+			name: "skips replay targeting the open snapshot", localDigest: digest, otherTarget: openBlock,
+			storedStatus:   stale,
+			wantStatuses:   []*committerpb.TxStatus{committed, stale},
+			wantSnapshot:   committerpb.SnapshotState_CHECKPOINTED,
+			wantCheckpoint: checkpointRow,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkMultipleCheckpoints(t, digest, tc.localDigest)
+			env := NewValidatorAndCommitServiceTestEnv(t, nil)
+			dbEnv := env.DBEnv
+			dbEnv.SeedSnapshotRecord(t, SnapshotFixture{
+				Ref: snapshot, Status: committerpb.SnapshotState_PENDING, CloneDatabase: snapshotDatabaseName(snapshot),
+			})
+			if tc.localDigest != nil {
+				require.NoError(t, dbEnv.DB.snapshotState.Update(t.Context(), snapshot, statedb.SnapshotUpdate{
+					Status: committerpb.SnapshotState_COMPLETED, Digest: tc.localDigest,
+				}))
+			}
+			var stored *servicepb.TxStatusBatch
+			if tc.storedStatus != nil {
+				stored = &servicepb.TxStatusBatch{
+					TxResult: servicepb.NewTxResults([]*committerpb.TxStatus{tc.storedStatus}),
+				}
+			}
+			dbEnv.populateData(t, []string{"1"}, nil, stored,
+				transactionIDToHeight{TxID(other.TxId): servicepb.NewHeightFromTxRef(other)})
+
+			status := submitCheckpointBatch(t, env, []*servicepb.VcTx{
+				checkpointBatchTx(current, openBlock, digest), checkpointBatchTx(other, tc.otherTarget, digest),
+				{
+					Ref: ordinary,
+					Namespaces: []*applicationpb.TxNamespace{{
+						NsId:        "1",
+						BlindWrites: []*applicationpb.Write{{Key: []byte("key"), Value: []byte("value")}},
+					}},
+				},
+			})
+			want := []*committerpb.TxStatus{committerpb.NewTxStatusFromRef(ordinary, committerpb.Status_COMMITTED)}
+			want = append(want, tc.wantStatuses...)
+			test.RequireProtoElementsMatch(t, want, resultStatuses(status.TxResult))
+			test.RequireProtoEqual(t, tc.wantFeedback, status.CheckpointFeedback)
+			requireSnapshotStatus(t, dbEnv, snapshot.TxId, tc.wantSnapshot)
+			rows := dbEnv.FetchKeys(t, committerpb.CheckpointNamespaceID, [][]byte{servicepb.CheckpointKey(openBlock)})
+			require.Equal(t, tc.wantCheckpoint, rows)
 		})
 	}
+}
+
+func TestValidateCheckpointsPreservesMVCCRejection(t *testing.T) {
+	t.Parallel()
+	env := newValidatorTestEnv(t, false)
+	digest := checkpointDigest("checkpoint digest")
+	const openBlock = 100
+	env.seedSnapshotRecord(t, "open-snapshot", openBlock, digest)
+	current := committerpb.NewTxRef("current-checkpoint", 101, 0)
+	other := committerpb.NewTxRef("other-checkpoint", 101, 1)
+	prep := newCheckpointPreparedTx(current, openBlock, digest)
+	conflict := newCheckpointPreparedTx(other, openBlock-1, digest)
+	otherID := TxID(other.TxId)
+	prep.checkpoints[otherID] = conflict.checkpoints[otherID]
+	prep.txIDToNsNewWrites[otherID] = conflict.txIDToNsNewWrites[otherID]
+	prep.txIDToHeight[otherID] = conflict.txIDToHeight[otherID]
+	vTx := newValidatedTxsFromPrepared(prep)
+	vTx.checkpoint = nil
+	vTx.updateInvalidTxs([]TxID{otherID}, committerpb.Status_ABORTED_MVCC_CONFLICT)
+
+	require.NoError(t, env.dbEnv.DB.validateCheckpoints(t.Context(), vTx, prep.checkpoints))
+	require.Same(t, prep.checkpoints[TxID(current.TxId)], vTx.checkpoint)
+	require.Equal(t, committerpb.Status_ABORTED_MVCC_CONFLICT, vTx.invalidTxStatus[otherID])
+	require.NotContains(t, vTx.newWrites, otherID)
+	require.Nil(t, vTx.checkpointFeedback)
+}
+
+func TestCheckpointForOpenSnapshotRejectsMultipleEligibleCandidates(t *testing.T) {
+	t.Parallel()
+	const blockNum = 100
+	state := &committerpb.SnapshotState{
+		TxRef: committerpb.NewTxRef("snapshot", blockNum, 0), Status: committerpb.SnapshotState_PENDING,
+	}
+	candidates := map[TxID]*checkpointTx{
+		"first":  {snapshotBlockNum: blockNum},
+		"second": {snapshotBlockNum: blockNum},
+	}
+	selected, err := checkpointForOpenSnapshot(&validatedTransactions{}, candidates, state)
+	require.ErrorContains(t, err, "multiple eligible checkpoints")
+	require.Nil(t, selected)
+}
+
+func TestCheckpointWritesInBatchRejectsInvalidValue(t *testing.T) {
+	t.Parallel()
+	prep := newCheckpointPreparedTx(committerpb.NewTxRef("bad-value", 8, 0), 7, []byte("hash"))
+	checkpoints, err := checkpointWritesInBatch(prep)
+	require.ErrorContains(t, err, "invalid value")
+	require.Nil(t, checkpoints)
 }
 
 func TestCheckpointWritesInBatchRejectsUndecodableKeys(t *testing.T) {
@@ -934,57 +1051,19 @@ func requireClosureStatus(t *testing.T, status *servicepb.TxStatusBatch, want co
 	require.Equal(t, want, status.TxResult[0].Status.Status)
 }
 
-func checkMultipleCheckpoints(t *testing.T, digest, localDigest []byte) {
+func submitCheckpointBatch(
+	t *testing.T, env *ValidatorAndCommitterServiceTestEnv, txs []*servicepb.VcTx,
+) *servicepb.TxStatusBatch {
 	t.Helper()
-	env := NewValidatorAndCommitServiceTestEnv(t, nil)
-	dbEnv := env.DBEnv
-	snapshot := committerpb.NewTxRef("open-snapshot", 100, 0)
-	dbEnv.SeedSnapshotRecord(t, SnapshotFixture{
-		Ref:           snapshot,
-		Status:        committerpb.SnapshotState_PENDING,
-		CloneDatabase: snapshotDatabaseName(snapshot),
-	})
-	if localDigest != nil {
-		require.NoError(t, dbEnv.DB.snapshotState.Update(t.Context(), snapshot, statedb.SnapshotUpdate{
-			Status: committerpb.SnapshotState_COMPLETED, Digest: localDigest,
-		}))
-	}
-	dbEnv.populateData(t, []string{"1"}, nil, nil, nil)
-
-	current := checkpointBatchTx(committerpb.NewTxRef("matching-checkpoint", 101, 0), 100, digest)
-	stale := checkpointBatchTx(committerpb.NewTxRef("stale-checkpoint", 101, 1), 90, digest)
-	ordinary := &servicepb.VcTx{
-		Ref: committerpb.NewTxRef("ordinary", 101, 2),
-		Namespaces: []*applicationpb.TxNamespace{{
-			NsId:        "1",
-			BlindWrites: []*applicationpb.Write{{Key: []byte("key"), Value: []byte("value")}},
-		}},
-	}
-
 	client := createValidatorAndCommitClientWithTLS(t, env.Endpoints[0], test.InsecureTLSConfig)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	stream, err := client.StartValidateAndCommitStream(ctx)
 	require.NoError(t, err)
-	require.NoError(t, stream.Send(&servicepb.VcBatch{Transactions: []*servicepb.VcTx{current, stale, ordinary}}))
-
+	require.NoError(t, stream.Send(&servicepb.VcBatch{Transactions: txs}))
 	status, err := stream.Recv()
 	require.NoError(t, err)
-	expected := []*committerpb.TxStatus{
-		committerpb.NewTxStatusFromRef(stale.Ref, committerpb.Status_REJECTED_CHECKPOINT_NO_SUCH_SNAPSHOT),
-		committerpb.NewTxStatusFromRef(ordinary.Ref, committerpb.Status_COMMITTED),
-	}
-	if localDigest != nil {
-		require.Nil(t, status.CheckpointFeedback)
-		expected = append(expected, committerpb.NewTxStatusFromRef(current.Ref, committerpb.Status_COMMITTED))
-		requireSnapshotStatus(t, dbEnv, snapshot.TxId, committerpb.SnapshotState_CHECKPOINTED)
-	} else {
-		want := wantFeedback(servicepb.CheckpointFeedback_HOLD, current.Ref, snapshot.BlockNum)
-		requireFeedback(t, status.CheckpointFeedback, want, "only current checkpoint is held")
-		requireNoCheckpointRow(t, dbEnv, snapshot.BlockNum)
-		requireSnapshotStatus(t, dbEnv, snapshot.TxId, committerpb.SnapshotState_PENDING)
-	}
-	test.RequireProtoElementsMatch(t, expected, resultStatuses(status.TxResult))
+	return status
 }
 
 func checkpointBatchTx(ref *committerpb.TxRef, target uint64, value []byte) *servicepb.VcTx {

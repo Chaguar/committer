@@ -102,12 +102,9 @@ func TestSidecarCheckpointHoldOutlivesConnectionBudget(t *testing.T) {
 	persisted, err := sidecar.blockStore.store.RetrieveBlockByNumber(ref.BlockNum)
 	require.NoError(t, err)
 	require.Equal(t, [][]byte{checkpoint.SerializedEnvelope}, persisted.GetData().GetData())
-	metadata := persisted.GetMetadata().GetMetadata()
-	require.Greater(t, len(metadata), statusIdx)
-	require.Equal(t, []byte{valid}, metadata[statusIdx])
-	// The session metric counts teardown, even when the underlying gRPC connection is healthy.
+	requireStatusMetadata(t, persisted, valid)
 	failures := sidecar.metrics.coordConnection.FailureTotal.WithLabelValues(sidecar.coordConn.CanonicalTarget())
-	require.GreaterOrEqual(t, test.GetIntMetricValue(t, failures), holds)
+	require.Zero(t, test.GetIntMetricValue(t, failures), "checkpoint HOLD must not count as a connection failure")
 }
 
 func startCheckpointTestCoordinator(t *testing.T) (*mock.VcService, connection.Endpoint) {

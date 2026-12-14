@@ -225,15 +225,22 @@ func (s *Service) RegisterService(srv serve.Servers) {
 func (s *Service) sendBlocksAndReceiveStatus(
 	ctx context.Context,
 	coordClient servicepb.CoordinatorClient,
-) error {
-	defer s.metrics.coordConnection.Disconnected(s.coordConn.CanonicalTarget())
+) (sessionErr error) {
+	target := s.coordConn.CanonicalTarget()
+	defer func() {
+		// HOLD restarts the session, not the gRPC connection.
+		if !errors.Is(sessionErr, errCheckpointHeld) {
+			s.metrics.coordConnection.Disconnected(target)
+		}
+	}()
+
 	nextBlockNum, err := s.recover(ctx, coordClient)
 	if err != nil {
 		return errors.Join(retry.ErrBackOff, err)
 	}
 
 	// if the recovery is successful, the connection is established.
-	s.metrics.coordConnection.Connected(s.coordConn.CanonicalTarget())
+	s.metrics.coordConnection.Connected(target)
 
 	g, gCtx := errgroup.WithContext(ctx)
 

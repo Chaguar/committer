@@ -60,6 +60,7 @@ type sidecarTestConfig struct {
 	InitialNumIDs uint32
 	ServerTLS     connection.TLSConfig
 	ClientTLS     connection.TLSConfig
+	Retry         *retry.Profile
 }
 
 const (
@@ -111,6 +112,10 @@ func newSidecarTestEnvWithTLS(
 		ChannelBufferSize:             100,
 		Orderer:                       ordererEnv.OrdererConnConfig,
 	}
+	if conf.Retry != nil {
+		sidecarConf.Committer.Retry = conf.Retry
+	}
+
 	sidecar, err := New(sidecarConf)
 	require.NoError(t, err)
 
@@ -543,14 +548,15 @@ func TestSidecarRecoveryAfterCoordinatorFailure(t *testing.T) {
 
 func TestSidecarExhaustsRetryBudgetWhenCoordinatorIsUnavailable(t *testing.T) {
 	t.Parallel()
-	env := newSidecarTestEnvWithTLS(t, sidecarTestConfig{})
+	env := newSidecarTestEnvWithTLS(t, sidecarTestConfig{
+		Retry: &retry.Profile{
+			InitialInterval: 10 * time.Millisecond,
+			MaxInterval:     10 * time.Millisecond,
+			MaxElapsedTime:  new(100 * time.Millisecond),
+		},
+	})
 	env.coordinatorServer.ServersStop[0]()
 	require.True(t, test.CheckServerStopped(t, env.getCoordinatorLabel(t)))
-	env.sidecar.config.Committer.Retry = &retry.Profile{
-		InitialInterval: 10 * time.Millisecond,
-		MaxInterval:     10 * time.Millisecond,
-		MaxElapsedTime:  new(100 * time.Millisecond),
-	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

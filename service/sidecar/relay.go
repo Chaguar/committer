@@ -68,7 +68,8 @@ type (
 	}
 )
 
-// errCheckpointHeld restarts the session without using the connection retry budget.
+// errCheckpointHeld makes retry.Sustain restart the session after the HOLD wait,
+// with a fresh connection retry budget and no extra backoff. Never join or wrap it with retry.ErrBackOff.
 var errCheckpointHeld = errors.New("checkpoint held")
 
 // checkpointGateState shows whether checkpoint feedback has paused or stopped the sidecar.

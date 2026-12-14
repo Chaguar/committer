@@ -74,49 +74,30 @@ func (db *database) rejectSnapshotIfPriorNotCheckpointed(
 		return nil
 	}
 
-	blockStatus, err := db.determineSnapshotStatus(ctx)
+	open, err := db.isLatestSnapshotOpen(ctx)
 	if err != nil {
 		return err
 	}
-	if blockStatus == committerpb.Status_STATUS_UNSPECIFIED {
-		return nil // no prior snapshot, or the latest one's lifecycle is closed -> accept.
+	if !open {
+		return nil
 	}
 
-	vTx.updateInvalidTxs([]TxID{incomingTxID}, blockStatus)
+	// Local hashing progress must not change persisted verdicts or later snapshot digests.
+	vTx.updateInvalidTxs([]TxID{incomingTxID}, committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT)
 	return nil
 }
 
-// determineSnapshotStatus looks up the latest _snapshot record via the
-// statedb.LatestSnapshotPointerKey pointer and returns the rejection status the
-// incoming request should receive, or STATUS_UNSPECIFIED when the request may
-// proceed (no prior snapshot ever accepted, or the latest one's lifecycle is closed).
-//
-// Closed means CHECKPOINTED or ABORTED: nothing further will happen to that snapshot.
-// ABORTED is the only exit for a snapshot that can never be hashed, which would otherwise
-// reject every later request forever.
-//
-// A pointer that names a missing row, or a row whose value fails to decode, is
-// an invariant violation (the pointer is written atomically with its row; see
-// setLatestSnapshotKeyIfPresent) or storage corruption, not a normal rejection
-// outcome. Both are returned as errors -- never silently mapped to a
-// conservative rejection status -- so the batch fails/retries instead of
-// masking the anomaly.
-func (db *database) determineSnapshotStatus(ctx context.Context) (committerpb.Status, error) {
+// isLatestSnapshotOpen reports whether a prior snapshot exists and has not been
+// checkpointed or aborted. A dangling pointer or undecodable record is a hard
+// error, not an absent or open snapshot.
+func (db *database) isLatestSnapshotOpen(ctx context.Context) (bool, error) {
 	state, err := db.snapshotState.ReadLatest(ctx)
-	if err != nil {
-		return committerpb.Status_STATUS_UNSPECIFIED, err
-	}
-	if state == nil {
-		return committerpb.Status_STATUS_UNSPECIFIED, nil // no snapshot has ever been accepted.
+	if err != nil || state == nil {
+		return false, err
 	}
 
-	switch state.Status {
-	case committerpb.SnapshotState_CHECKPOINTED, committerpb.SnapshotState_ABORTED:
-		return committerpb.Status_STATUS_UNSPECIFIED, nil
-	default:
-		// Local hashing progress must not change persisted verdicts or later snapshot digests.
-		return committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT, nil
-	}
+	return state.Status != committerpb.SnapshotState_CHECKPOINTED &&
+		state.Status != committerpb.SnapshotState_ABORTED, nil
 }
 
 // createSnapshotIfPresent detects a _snapshot record in the batch's

@@ -103,8 +103,6 @@ func TestSidecarCheckpointHoldOutlivesConnectionBudget(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][]byte{checkpoint.SerializedEnvelope}, persisted.GetData().GetData())
 	requireStatusMetadata(t, persisted, valid)
-	failures := sidecar.metrics.coordConnection.FailureTotal.WithLabelValues(sidecar.coordConn.CanonicalTarget())
-	require.Zero(t, test.GetIntMetricValue(t, failures), "checkpoint HOLD must not count as a connection failure")
 }
 
 func startCheckpointTestCoordinator(t *testing.T) (*mock.VcService, connection.Endpoint) {

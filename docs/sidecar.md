@@ -440,6 +440,10 @@ See [coordinator.md](coordinator.md#step-5-status-aggregation-and-feedback-loop)
 **Monitoring.** The `sidecar_relay_checkpoint_feedback_state` gauge stays at `1` across hold retries. It returns to `0` when a status batch arrives without feedback, not
 when the wait ends. A `HALT` stops processing, so the gauge stays at `2` for the rest of the process.
 
+The Coordinator connection metrics track the block-processing session, not the underlying gRPC channel. Each HOLD
+retry ends the session, sets `sidecar_coordinator_connection_status` to disconnected, and increments
+`sidecar_coordinator_connection_failure_total` even if the channel is healthy. This does not consume the connection retry budget.
+
 If the hold counter keeps increasing, check the snapshot hasher's progress and logs. The sidecar logs the snapshot
 block number at WARN for `HOLD`, and the block number and mismatch reason at ERROR for `HALT`. These values are not
 metric labels because they could create too many distinct time series.

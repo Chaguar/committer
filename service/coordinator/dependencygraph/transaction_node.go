@@ -249,7 +249,7 @@ func constructCompositeKey(ns string, key []byte) string {
 	// We pre-allocate the buffer to prevent multiple allocations.
 	sb.Grow(1 + len(ns) + len(key))
 	// We encode the namespace as length-value to ensure 1:1 transformation.
-	// The maximum namespace length is 60, so it can fit in one byte.
+	// The validated namespace length fits in one byte.
 	// The key length is implicit as it is encoded with the remaining bytes.
 	sb.WriteByte(byte(len(ns)))
 	sb.WriteString(ns)

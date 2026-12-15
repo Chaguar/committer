@@ -33,14 +33,14 @@ func TestTablesAndMethods(t *testing.T) {
 		"ns__meta", "ns__config", "ns__snapshot", "ns__checkpoint",
 		"ns_a", "ns_b",
 	}
-	expectedMethodsPerNamespace := []string{"insert_", "update_", "validate_reads_"}
+	expectedMethodsPerNamespace := []string{"ins_ns_", "upd_ns_", "val_ns_"}
 	expectedMethods := []string{"insert_tx_status"}
 	for _, table := range expectedTables {
 		if !strings.HasPrefix(table, "ns_") {
 			continue
 		}
 		for _, method := range expectedMethodsPerNamespace {
-			expectedMethods = append(expectedMethods, method+table)
+			expectedMethods = append(expectedMethods, method+strings.TrimPrefix(table, "ns_"))
 		}
 	}
 
@@ -48,6 +48,57 @@ func TestTablesAndMethods(t *testing.T) {
 	require.ElementsMatch(t, tables, expectedTables)
 	methods := readMethods(t, env.DB.pool)
 	require.ElementsMatch(t, methods, expectedMethods)
+}
+
+func TestLongNamespaceRoutinesAreIsolated(t *testing.T) {
+	t.Parallel()
+	// Step 1: Create two maximum-length namespaces.
+	t.Log("Step 1: Create two maximum-length namespaces.")
+	env := NewDatabaseTestEnv(t)
+	prefix := strings.Repeat("a", 54)
+	first, second := prefix+"x", prefix+"y"
+	env.populateData(t, []string{first, second}, nil, nil, nil)
+
+	// Step 2: Insert the same key into both namespaces with different values.
+	t.Log("Step 2: Insert the same key into both namespaces with different values.")
+	key := []byte("shared_key")
+	inserts := namespaceToWrites{}
+	inserts.getOrCreate(first).append(key, []byte("first"), 0)
+	inserts.getOrCreate(second).append(key, []byte("second"), 0)
+	commit(t, env, &statesToBeCommitted{newWrites: inserts})
+	env.rowExists(t, first, *inserts[first])
+	env.rowExists(t, second, *inserts[second])
+
+	// Step 3: Update the key with different values and versions.
+	t.Log("Step 3: Update the key with different values and versions.")
+	updates := namespaceToWrites{}
+	updates.getOrCreate(first).append(key, []byte("updated first"), 1)
+	updates.getOrCreate(second).append(key, []byte("updated second"), 2)
+	commit(t, env, &statesToBeCommitted{updateWrites: updates})
+	env.rowExists(t, first, *updates[first])
+	env.rowExists(t, second, *updates[second])
+
+	// Step 4: Validate each version only against its own namespace.
+	t.Log("Step 4: Validate each version only against its own namespace.")
+	for _, tc := range []struct {
+		nsID                  string
+		version, otherVersion uint64
+	}{
+		{nsID: first, version: 1, otherVersion: 2},
+		{nsID: second, version: 2, otherVersion: 1},
+	} {
+		matching := &reads{}
+		matching.append(key, &tc.version)
+		conflicts, err := env.DB.validateNamespaceReads(t.Context(), tc.nsID, matching)
+		require.NoError(t, err)
+		require.Empty(t, conflicts.keys, "namespace: %s", tc.nsID)
+
+		mismatching := &reads{}
+		mismatching.append(key, &tc.otherVersion)
+		conflicts, err = env.DB.validateNamespaceReads(t.Context(), tc.nsID, mismatching)
+		require.NoError(t, err)
+		require.Equal(t, toComparableReads(mismatching), toComparableReads(conflicts), "namespace: %s", tc.nsID)
+	}
 }
 
 func readTables(t *testing.T, querier *pgxpool.Pool) []string {

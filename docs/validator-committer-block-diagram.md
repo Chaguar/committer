@@ -422,7 +422,7 @@ T1 in namespace "ns1":
 
 Implicit addition by preparer:
   Meta-namespace read:
-    - namespace: "__meta__"
+    - namespace: "_meta"
     - key: "ns1"
     - version: 10
 ```
@@ -434,8 +434,8 @@ flowchart TD
     subgraph PreparedTxs3[preparedTxs for Meta-namespace Read]
         direction TB
         
-        nsReads["nsToReads[__meta__]<br/>keys: [ns1]<br/>versions: [10]"]
-        r2t["readToTxIDs<br/>{__meta__,ns1,10} → [T1]"]
+        nsReads["nsToReads[_meta]<br/>keys: [ns1]<br/>versions: [10]"]
+        r2t["readToTxIDs<br/>{_meta,ns1,10} → [T1]"]
     end
     
     nsReads & r2t
@@ -448,16 +448,16 @@ This ensures namespace lifecycle transactions serialize correctly with normal tr
 Special handling for system namespaces:
 
 ```
-T_config in "__config__":
+T_config in "_config":
   Read-Writes (Updates):
     - key: "_config", value: "config_data", version: 2
   // No implicit reads added for config namespace
 
-T_meta in "__meta__":
+T_meta in "_meta":
   Read-Writes (Updates):
     - key: "ns2", value: "policy_data", version: 5
   Implicit read added (namespace lifecycle):
-    - namespace: "__config__"
+    - namespace: "_config"
     - key: "_config"
     - version: 3
 ```
@@ -468,13 +468,13 @@ After preparation:
 flowchart TD
     subgraph ConfigRow[Row 1: Config Writes]
         direction LR
-        cfgRW["txIDToNsNonBlindWrites[T_config][__config__]<br/>keys: [_config]<br/>values: [config_data]<br/>versions: [3]"]
+        cfgRW["txIDToNsNonBlindWrites[T_config][_config]<br/>keys: [_config]<br/>values: [config_data]<br/>versions: [3]"]
     end
     
     subgraph MetaRow[Row 2: Meta Reads]
         direction LR
-        metaReads["nsToReads[__config__]<br/>keys: [_config]<br/>versions: [3]"]
-        metaR2t["readToTxIDs<br/>{__config__,_config,3} → [T_meta]"]
+        metaReads["nsToReads[_config]<br/>keys: [_config]<br/>versions: [3]"]
+        metaR2t["readToTxIDs<br/>{_config,_config,3} → [T_meta]"]
         metaReads ~~~ metaR2t
     end
     
@@ -504,7 +504,7 @@ The Validator phase receives prepared transactions from the Preparer and perform
 **Validation process**:
 
 1. For each namespace, batch all reads together
-2. Call stored procedure `validate_reads_ns_${NSID}(keys, versions)` for each namespace
+2. Call stored procedure `val_ns_${NSID}(keys, versions)` for each namespace
 3. Stored procedure returns indices of conflicting reads (where committed version ≠ expected version)
 4. For each conflicting read, lookup all transaction IDs in `readToTxIDs` map
 5. Mark those transactions as invalid with `ABORTED_MVCC_CONFLICT` status
@@ -523,7 +523,7 @@ flowchart TD
     Init --> LoopNS{"For each namespace<br/>in nsToReads"}
     
     LoopNS --> Fetch["Get keys and versions<br/>for namespace"]
-    Fetch --> CallSP["Call stored procedure<br/>validate_reads_ns"]
+    Fetch --> CallSP["Call stored procedure<br/>val_ns_${NSID}"]
     CallSP --> DB[(State DB)]
     DB --> ReturnConf["Return conflicting read<br/>indices 1-based"]
     ReturnConf --> Collect["Collect conflicts<br/>nsToReadConflicts"]
@@ -553,7 +553,7 @@ Validator uses stored procedures to validate reads in bulk:
 
 ```sql
 -- Stored procedure signature (per namespace)
-CREATE FUNCTION validate_reads_ns_${NSID}(
+CREATE FUNCTION val_ns_${NSID}(
   keys BYTEA[], 
   versions BIGINT[]
 ) RETURNS INTEGER[]  -- Array of 1-based indices for conflicting reads
@@ -591,7 +591,7 @@ nsToReads["ns1"]:
 Validation result:
 
 ```
-validate_reads_ns_ns1(["asset1", "asset2"], [5, 3])
+val_ns_ns1(["asset1", "asset2"], [5, 3])
   → []  (empty array, no conflicts)
 
 validatedTxs:
@@ -620,7 +620,7 @@ nsToReads["ns1"]:
 Validation result:
 
 ```
-validate_reads_ns_ns1(["asset1", "asset2"], [5, 3])
+val_ns_ns1(["asset1", "asset2"], [5, 3])
   → [1]  (index 1, meaning "asset1" conflicts)
 
 readToTxIDs[{ns1, "asset1", 5}]: [T1, T2]
@@ -662,10 +662,10 @@ nsToReads["ns2"]:
 Validation result:
 
 ```
-validate_reads_ns_ns1(["asset1", "asset3"], [5, 3])
+val_ns_ns1(["asset1", "asset3"], [5, 3])
   → [1, 2]  (both reads conflict)
 
-validate_reads_ns_ns2(["asset5"], [4])
+val_ns_ns2(["asset5"], [4])
   → [1]  (read conflicts)
 
 readToTxIDs mapping:
@@ -689,14 +689,14 @@ validatedTxs:
 Database state:
 
 ```
-__meta__ table:
+ns__meta table:
   key="ns1", version=15, value="policy_v2"  // Namespace policy updated
 ```
 
 Prepared reads (normal transactions):
 
 ```
-nsToReads["__meta__"]:
+nsToReads["_meta"]:
   keys:     ["ns1"]
   versions: [10]  // T1, T2, T3 read policy at version 10
 ```
@@ -704,10 +704,10 @@ nsToReads["__meta__"]:
 Validation result:
 
 ```
-validate_reads_ns___meta__(["ns1"], [10])
+val_ns__meta(["ns1"], [10])
   → [1]  (namespace lifecycle conflict)
 
-readToTxIDs[{__meta__, "ns1", 10}]: [T1, T2, T3]
+readToTxIDs[{_meta, "ns1", 10}]: [T1, T2, T3]
 
 invalidateTxsOnReadConflicts:
   T1.invalidTxStatus = MVCC_CONFLICT
@@ -828,11 +828,11 @@ Commit sequence:
    → No duplicates, success
 
 2. Insert new writes:
-   SELECT * FROM insert_ns_ns1(["asset4", "asset3"], ["v4_new", "v3_new"])
+   SELECT * FROM ins_ns_ns1(["asset4", "asset3"], ["v4_new", "v3_new"])
    → No violations, success
 
 3. Update existing keys:
-   SELECT * FROM update_ns_ns1(["asset1"], ["v1_new"], [6])
+   SELECT * FROM upd_ns_ns1(["asset1"], ["v1_new"], [6])
    → Success (version matches)
 
 4. Commit transaction
@@ -954,7 +954,7 @@ Commit sequence:
    → Success (no duplicates)
 
 2. Insert new writes:
-   SELECT * FROM insert_ns_ns1(["asset4"], ["v4_new"])
+   SELECT * FROM ins_ns_ns1(["asset4"], ["v4_new"])
    
    Stored procedure detects primary key violation:
    → Returns violating keys: ["asset4"]
@@ -1040,18 +1040,18 @@ Commit sequence:
    → Success
 
 2. Insert new writes (ns1):
-   insert_ns_ns1(["asset4", "asset6"], ["v4_new", "v6_blind"])
+   ins_ns_ns1(["asset4", "asset6"], ["v4_new", "v6_blind"])
    → Success
 
 3. Insert new writes (ns2):
    // No new writes in ns2
 
 4. Update existing keys (ns1):
-   update_ns_ns1(["asset1", "asset2"], ["v1_new", "v2_blind"], [6, 4])
+   upd_ns_ns1(["asset1", "asset2"], ["v1_new", "v2_blind"], [6, 4])
    → Success
 
 5. Update existing keys (ns2):
-   update_ns_ns2(["asset3"], ["v3_new"], [3])
+   upd_ns_ns2(["asset3"], ["v3_new"], [3])
    → Success
 
 6. Commit transaction
@@ -1113,13 +1113,13 @@ One table per namespace storing world state.
 **`insert_tx_status(tx_ids, statuses, heights)`**:
 Inserts transaction statuses. Returns array of duplicate tx_ids on primary key violation.
 
-**`validate_reads_ns_${NSID}(keys, versions)`**:
+**`val_ns_${NSID}(keys, versions)`**:
 Validates read versions. Returns 1-based indices of conflicting reads.
 
-**`update_ns_${NSID}(keys, values, versions)`**:
-Updates existing keys. Fails if key does not exist or version mismatch.
+**`upd_ns_${NSID}(keys, values, versions)`**:
+Updates existing keys with the supplied values and versions. Missing keys are not updated; read validation checks versions separately.
 
-**`insert_ns_${NSID}(keys, values)`**:
+**`ins_ns_${NSID}(keys, values)`**:
 Inserts new keys. Returns array of violating keys on primary key violation.
 
 ## 8. Failure and Recovery
@@ -1143,8 +1143,8 @@ Inserts new keys. Returns array of violating keys on primary key violation.
 | Failure Point | What Persists | What Retries | Why Correct |
 |---|---|---|---|
 | After `insert_tx_status` but before commit | Nothing (uncommitted) | Full batch retry | Transaction rolled back; `insert_tx_status` detects duplicates on retry |
-| During `insert_ns` | Nothing (uncommitted) | Retry with reduced batch | Violating keys returned; corresponding txs marked invalid |
-| During `update_ns` | Nothing (uncommitted) | Retry | Updates cannot conflict (versions pre-validated) |
+| During `ins_ns_${NSID}` | Nothing (uncommitted) | Retry with reduced batch | Violating keys returned; corresponding txs marked invalid |
+| During `upd_ns_${NSID}` | Nothing (uncommitted) | Retry | Updates cannot conflict (versions pre-validated) |
 | Final commit definitely rolled back (serialization/deadlock) | Nothing | Full transaction retry | Server confirms no commit occurred |
 | Final commit outcome is unknown | May have committed | No automatic replay | Prevents a successful commit from being replayed as a duplicate |
 

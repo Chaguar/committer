@@ -87,12 +87,8 @@ func (svm *signatureVerifierManager) run(ctx context.Context) error {
 
 	work := make(chan dispatchedTxBatch, cap(c.outgoingValidatedTxs))
 
-	// A failed worker must hand off unresolved transactions before it can reconnect.
-	// If the work queue is full and no healthy worker can drain it, sending retries
-	// directly to that queue can block recovery. This can happen with one worker
-	// or when all workers lose their streams. The dispatcher accepts retries on
-	// this separate channel and holds them until there is room in the work queue,
-	// so workers can reconnect without waiting for queue space.
+	// Hand retries to the dispatcher so workers can reconnect even when the work queue is full.
+	// See dispatchTxBatches for how the dispatcher keeps accepting retries.
 	retries := make(chan dependencygraph.TxNodeBatch)
 	retryWriter := channel.NewWriter(eCtx, retries)
 	g.Go(func() error {

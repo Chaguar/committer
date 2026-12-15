@@ -103,7 +103,7 @@ func testManagerReconnectWithFullInput(t *testing.T, serviceKind string) {
 	t.Log("Step 2: Fill the internal new-work queue while the server is not reading")
 	// gRPC can accept one large send before exhausting its write quota. The next send
 	// stalls at the stream window. The remaining three batches occupy the manager queue,
-	// the dispatcher's pending slot, and the upstream input, respectively.
+	// the dispatcher's waiting list, and the upstream input, respectively.
 	const freshBatches = 5
 	want := make(dependencygraph.TxNodeBatch, 1, 1+freshBatches)
 	want[0] = pending
@@ -113,6 +113,12 @@ func testManagerReconnectWithFullInput(t *testing.T, serviceKind string) {
 		want = append(want, node)
 		require.True(t, writer.Write(dependencygraph.TxNodeBatch{node}), "could not fill new-work queue")
 	}
+
+	// Verify the input is blocked in case a gRPC change lets the stream buffer more.
+	overflow := recoveryTestNode("overflow", freshBatches+2, payload)
+	require.False(t, writer.WriteWithTimeout(dependencygraph.TxNodeBatch{overflow}, 100*time.Millisecond),
+		"new-work queue is not full")
+	require.NoError(t, ctx.Err(), "test context ended before backpressure was verified")
 
 	// Step 3: End the stalled stream, then collect exactly one result per remaining transaction.
 	t.Log("Step 3: End the stalled stream and check recovery")

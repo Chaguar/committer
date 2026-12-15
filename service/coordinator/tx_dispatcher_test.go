@@ -93,7 +93,7 @@ func TestDispatchTxBatchesReleasesDrainedBatch(t *testing.T) {
 		go dispatchTxBatches(ctx, fresh, retries, work)
 		synctest.Wait()
 
-		// No worker is reading, so the retry forces pending work out of the inline slot.
+		// Queue a retry behind the fresh batch so draining exercises a list with two batches.
 		require.True(t, channel.NewWriter(ctx, retries).WriteWithTimeout(dispatchTestBatch("retry", 1), time.Second))
 		reader := channel.NewReader(ctx, work)
 		for range 2 {

@@ -8,6 +8,7 @@ package coordinator
 
 import (
 	"context"
+	"slices"
 
 	"github.com/Chaguar/committer/service/coordinator/dependencygraph"
 )
@@ -27,13 +28,7 @@ func dispatchTxBatches(
 	fresh, retries <-chan dependencygraph.TxNodeBatch,
 	work chan<- dispatchedTxBatch,
 ) {
-	// Start with no batches waiting, but set aside room for one. In normal
-	// operation, the dispatcher sends each fresh batch before accepting the
-	// next one. Reusing this slot avoids allocating space for every batch.
-	// If retries arrive while a batch is waiting, pending can grow. Once all
-	// waiting batches have been sent, the dispatcher goes back to using one slot.
-	var slot [1]dispatchedTxBatch
-	pending := slot[:0]
+	var pending []dispatchedTxBatch
 	for ctx.Err() == nil {
 		// A nil channel turns off its case in the select below. When no batch
 		// is waiting, accept fresh work and leave the send case off because
@@ -61,13 +56,8 @@ func dispatchTxBatches(
 		case batch := <-retries:
 			pending = append(pending, dispatchedTxBatch{nodes: batch, replay: true})
 		case output <- next:
-			pending[0] = dispatchedTxBatch{}
-			pending = pending[1:]
-			if len(pending) == 0 {
-				// Growing pending can leave a copy of the first batch in the inline slot.
-				slot[0] = dispatchedTxBatch{}
-				pending = slot[:0]
-			}
+			// Delete clears the unused slice entry so it cannot keep a sent batch alive.
+			pending = slices.Delete(pending, 0, 1)
 		}
 	}
 }

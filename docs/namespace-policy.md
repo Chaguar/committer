@@ -373,7 +373,8 @@ Namespace IDs must satisfy the following constraints:
 | **Pattern**            | `^[a-z0-9_]+$`                                               |
 | **Reserved names**     | `_meta` and `_config` cannot be used as namespace IDs         |
 
-The primary-key index `ns_<id>_pkey` uses 3 bytes for `ns_` and 5 for `_pkey`, leaving
-55 bytes for the namespace ID under the 63-byte database identifier limit. Namespace IDs
-are ASCII, so each character is one byte. Routine prefixes use 7 bytes and are not the
-limiting identifier.
+Namespace IDs are ASCII, so each character is one byte. Routine names use 7-byte prefixes
+(`val_ns_`, `ins_ns_`, and `upd_ns_`), leaving room for up to 56 bytes of namespace ID under the
+63-byte database identifier limit. Longer routine names are truncated, so distinct namespaces
+could share a routine. The 55-byte cap leaves one byte of margin and keeps the default
+primary-key index name `ns_<id>_pkey` unshortened.

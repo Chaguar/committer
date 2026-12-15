@@ -159,7 +159,12 @@ func TestCreateUpdateNamespace(t *testing.T) {
 
 	for _, tt := range tests { //nolint:paralleltest // order is important.
 		t.Run(tt.name, func(t *testing.T) {
-			c.MakeAndSendTransactionsToOrderer(t, tt.txs, tt.expected)
+			// Sign with the original namespace keys; expected statuses only check results.
+			txs := make([]*servicepb.LoadGenTx, len(tt.txs))
+			for i, namespaces := range tt.txs {
+				txs[i] = c.TxBuilder.MakeTx(&applicationpb.Tx{Namespaces: namespaces})
+			}
+			c.SendTransactionsToOrderer(t, txs, tt.expected)
 		})
 	}
 

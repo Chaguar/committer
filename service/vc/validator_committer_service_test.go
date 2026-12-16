@@ -29,6 +29,7 @@ import (
 	"github.com/Chaguar/committer/utils/statedb"
 	"github.com/Chaguar/committer/utils/test"
 	"github.com/Chaguar/committer/utils/testapp"
+	"github.com/Chaguar/committer/utils/testdb"
 )
 
 type validatorAndCommitterServiceTestEnvWithClient struct {
@@ -762,6 +763,112 @@ func TestTransactionResubmission(t *testing.T) {
 	})
 }
 
+func TestSnapshotAfterVCStreamReconnect(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		openSnapshot   bool
+		mixedBatch     bool
+		snapshotBlock  uint64
+		expectedStatus committerpb.Status
+	}{
+		{name: "first snapshot", snapshotBlock: 983001, expectedStatus: committerpb.Status_COMMITTED},
+		{
+			name:           "prior snapshot open",
+			openSnapshot:   true,
+			snapshotBlock:  983002,
+			expectedStatus: committerpb.Status_REJECTED_SNAPSHOT_IN_PROGRESS,
+		},
+		{name: "mixed message", mixedBatch: true, snapshotBlock: 983003, expectedStatus: committerpb.Status_COMMITTED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, _ := createContext(t)
+			dbEnv := NewDatabaseTestEnv(t)
+			const nsID = "accounts"
+			dbEnv.populateData(t, []string{nsID}, nil, nil, nil)
+			testdb.EnsureSnapshotSchedule(t, dbEnv.DBConf.Database)
+
+			limits := defaultTestResourceLimits()
+			limits.MinTransactionBatchSize = 2                   // S triggers a size-based flush.
+			limits.TimeoutForMinTransactionBatchSize = time.Hour // Must outlast the stream deadline.
+			vc1 := newValidatorAndCommitServiceTestEnvWithClient(t, &TestEnvOpts{DBEnv: dbEnv, ResourceLimits: limits})
+			vc2 := newValidatorAndCommitServiceTestEnvWithClient(t, &TestEnvOpts{DBEnv: dbEnv})
+			stream2 := vc2.streams[0]
+
+			var prior *committerpb.SnapshotState
+			if tc.openSnapshot {
+				first := newSnapshotBatchTx(t, dbEnv, 983000, "prior")
+				require.NoError(t, stream2.Send(&servicepb.VcBatch{Transactions: []*servicepb.VcTx{first}}))
+				test.RequireProtoElementsMatch(t, []*committerpb.TxStatus{
+					committerpb.NewTxStatusFromRef(first.Ref, committerpb.Status_COMMITTED),
+				}, recvTxStatuses(t, stream2, 1))
+				var err error
+				prior, err = dbEnv.DB.snapshotState.ReadLatest(ctx)
+				require.NoError(t, err)
+				require.Equal(t, committerpb.SnapshotState_PENDING, prior.GetStatus())
+			}
+
+			// End the first stream after VC-1 has accepted A. VC-1 cannot flush A yet.
+			a := newSingleWriteTx("a", nsID, tc.snapshotBlock-1)
+			batch := &servicepb.VcBatch{Transactions: []*servicepb.VcTx{a}}
+			require.NoError(t, vc1.streams[0].Send(batch))
+			require.NoError(t, vc1.streams[0].CloseSend())
+			_, err := vc1.streams[0].Recv()
+			require.ErrorContains(t, err, "failed to receive transactions from the coordinator")
+			require.Empty(t, dbEnv.FetchKeys(t, nsID, [][]byte{[]byte("a")}))
+
+			// Retry A on VC-2 and wait for its outcome, as Sidecar would before submitting S.
+			require.NoError(t, stream2.Send(batch))
+			original := recvTxStatuses(t, stream2, 1)
+			test.RequireProtoElementsMatch(t, []*committerpb.TxStatus{
+				committerpb.NewTxStatusFromRef(a.Ref, committerpb.Status_COMMITTED),
+			}, original)
+
+			// Reconnect to VC-1 and include S in the flush of the batch that still holds A.
+			stream1, err := vc1.clients[0].StartValidateAndCommitStream(ctx)
+			require.NoError(t, err)
+			snapshot := newSnapshotBatchTx(t, dbEnv, tc.snapshotBlock, "requested")
+			snapshotBatch := &servicepb.VcBatch{Transactions: []*servicepb.VcTx{snapshot}}
+			if tc.mixedBatch {
+				snapshotBatch.Transactions = []*servicepb.VcTx{a, snapshot}
+			}
+			require.NoError(t, stream1.Send(snapshotBatch))
+			expectedSnapshot := committerpb.NewTxStatusFromRef(snapshot.Ref, tc.expectedStatus)
+			test.RequireProtoElementsMatch(t, []*committerpb.TxStatus{original[0], expectedSnapshot},
+				recvTxStatuses(t, stream1, 2))
+			dbEnv.StatusExistsForNonDuplicateTxID(ctx, t, original)
+			require.Equal(t, map[string]*ValueVersion{"a": {Value: []byte("a"), Version: 0}},
+				dbEnv.FetchKeys(t, nsID, [][]byte{[]byte("a")}))
+
+			cloneName := snapshotDatabaseName(snapshot.Ref)
+			latest, err := dbEnv.DB.snapshotState.ReadLatest(ctx)
+			require.NoError(t, err)
+			if tc.openSnapshot {
+				test.RequireProtoEqual(t, prior, latest)
+				require.False(t, cloneExists(t, dbEnv.DB, cloneName))
+				rows := dbEnv.FetchKeys(t, committerpb.SnapshotNamespaceID, [][]byte{[]byte(snapshot.Ref.TxId)})
+				require.Empty(t, rows)
+			} else {
+				test.RequireProtoEqual(t, &committerpb.SnapshotState{
+					TxRef: snapshot.Ref, Status: committerpb.SnapshotState_PENDING, CloneDatabase: cloneName,
+				}, latest)
+				requireCloneHasRow(t, dbEnv.DB, cloneName, cloneRow{ns: nsID, key: []byte("a"), value: []byte("a")})
+			}
+
+			// Ordinary transactions still reach commit on the reconnected stream.
+			b := newSingleWriteTx("b", nsID, tc.snapshotBlock+1)
+			c := newSingleWriteTx("c", nsID, tc.snapshotBlock+2)
+			require.NoError(t, stream1.Send(&servicepb.VcBatch{Transactions: []*servicepb.VcTx{b, c}}))
+			test.RequireProtoElementsMatch(t, []*committerpb.TxStatus{
+				committerpb.NewTxStatusFromRef(b.Ref, committerpb.Status_COMMITTED),
+				committerpb.NewTxStatusFromRef(c.Ref, committerpb.Status_COMMITTED),
+			}, recvTxStatuses(t, stream1, 2))
+		})
+	}
+}
+
 func createContext(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
@@ -784,6 +891,29 @@ func resultStatuses(results []*servicepb.TxResult) []*committerpb.TxStatus {
 	statuses := make([]*committerpb.TxStatus, len(results))
 	for i, result := range results {
 		statuses[i] = result.Status
+	}
+	return statuses
+}
+
+func newSnapshotBatchTx(t *testing.T, dbEnv *DatabaseTestEnv, block uint64, label string) *servicepb.VcTx {
+	t.Helper()
+	ref := committerpb.NewTxRef(dbEnv.DBConf.Database+"-"+label, block, 0)
+	dropSnapshotCloneOnCleanup(t, dbEnv.DB, snapshotDatabaseName(ref))
+	return &servicepb.VcTx{
+		Ref:        ref,
+		Namespaces: []*applicationpb.TxNamespace{{NsId: committerpb.SnapshotNamespaceID}},
+	}
+}
+
+func recvTxStatuses(
+	t *testing.T, stream servicepb.ValidationAndCommitService_StartValidateAndCommitStreamClient, count int,
+) []*committerpb.TxStatus {
+	t.Helper()
+	statuses := make([]*committerpb.TxStatus, 0, count)
+	for len(statuses) < count {
+		batch, err := stream.Recv()
+		require.NoError(t, err)
+		statuses = append(statuses, resultStatuses(batch.TxResult)...)
 	}
 	return statuses
 }

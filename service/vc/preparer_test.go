@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
@@ -22,7 +21,6 @@ import (
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/test"
-	"github.com/Chaguar/committer/utils/testdb"
 )
 
 type prepareTestEnv struct {
@@ -713,18 +711,18 @@ func TestPrepareSnapshotTx(t *testing.T) {
 func TestPrepareIsolatesSnapshotRequests(t *testing.T) {
 	t.Parallel()
 
-	first := newSnapshotBatchWrite("first", "ledger", 1)
+	first := newSingleWriteTx("first", "ledger", 1)
 	snapshot := &servicepb.VcTx{
 		Ref:        committerpb.NewTxRef("snapshot", 2, 0),
 		Namespaces: []*applicationpb.TxNamespace{{NsId: committerpb.SnapshotNamespaceID}},
 	}
-	last := newSnapshotBatchWrite("last", "ledger", 3)
+	last := newSingleWriteTx("last", "ledger", 3)
 
 	input := make(chan *servicepb.VcBatch, 1)
 	output := make(chan *preparedTransactions, 4)
 	metrics := newVCServiceMetrics(&queues{toPrepareTxs: input, preparedTxs: output})
 	p := newPreparer(input, output, metrics)
-	input <- &servicepb.VcBatch{Transactions: []*servicepb.VcTx{first, snapshot, snapshot, last}}
+	input <- &servicepb.VcBatch{Transactions: []*servicepb.VcTx{first, snapshot, snapshot, first, last}}
 	close(input)
 
 	require.NoError(t, p.prepare(t.Context()))
@@ -735,107 +733,6 @@ func TestPrepareIsolatesSnapshotRequests(t *testing.T) {
 		require.Len(t, prepared.txIDToHeight, 1)
 		require.Equal(t, servicepb.NewHeightFromTxRef(tx.Ref), prepared.txIDToHeight[id])
 		require.Contains(t, prepared.txIDToNsNewWrites[id], tx.Namespaces[0].NsId)
-	}
-}
-
-func TestSnapshotAfterVCStreamReconnect(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name           string
-		openSnapshot   bool
-		mixedBatch     bool
-		snapshotBlock  uint64
-		expectedStatus committerpb.Status
-	}{
-		{"first snapshot", false, false, 983001, committerpb.Status_COMMITTED},
-		{"prior snapshot open", true, false, 983002, committerpb.Status_REJECTED_SNAPSHOT_IN_PROGRESS},
-		{"mixed message", false, true, 983003, committerpb.Status_COMMITTED},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx, _ := createContext(t)
-			dbEnv := NewDatabaseTestEnv(t)
-			const nsID = "accounts"
-			dbEnv.populateData(t, []string{nsID}, nil, nil, nil)
-			testdb.EnsureSnapshotSchedule(t, dbEnv.DBConf.Database)
-
-			limits := defaultTestResourceLimits()
-			limits.MinTransactionBatchSize = 2                   // S triggers a size-based flush.
-			limits.TimeoutForMinTransactionBatchSize = time.Hour // Must outlast the stream deadline.
-			vc1 := newValidatorAndCommitServiceTestEnvWithClient(t, &TestEnvOpts{DBEnv: dbEnv, ResourceLimits: limits})
-			vc2 := newValidatorAndCommitServiceTestEnvWithClient(t, &TestEnvOpts{DBEnv: dbEnv})
-			stream2 := vc2.streams[0]
-
-			var prior *committerpb.SnapshotState
-			if tc.openSnapshot {
-				first := newSnapshotBatchTx(t, dbEnv, 983000, "prior")
-				require.NoError(t, stream2.Send(&servicepb.VcBatch{Transactions: []*servicepb.VcTx{first}}))
-				test.RequireProtoElementsMatch(t, []*committerpb.TxStatus{
-					committerpb.NewTxStatusFromRef(first.Ref, committerpb.Status_COMMITTED),
-				}, readSnapshotBatchStatuses(t, stream2, 1))
-				var err error
-				prior, err = dbEnv.DB.snapshotState.ReadLatest(ctx)
-				require.NoError(t, err)
-				require.Equal(t, committerpb.SnapshotState_PENDING, prior.GetStatus())
-			}
-
-			// End the first stream after VC-1 has accepted A. VC-1 cannot flush A yet.
-			a := newSnapshotBatchWrite("a", nsID, tc.snapshotBlock-1)
-			batch := &servicepb.VcBatch{Transactions: []*servicepb.VcTx{a}}
-			require.NoError(t, vc1.streams[0].Send(batch))
-			require.NoError(t, vc1.streams[0].CloseSend())
-			_, err := vc1.streams[0].Recv()
-			require.ErrorContains(t, err, "failed to receive transactions from the coordinator")
-			require.Empty(t, dbEnv.FetchKeys(t, nsID, [][]byte{[]byte("a")}))
-
-			// Retry A on VC-2 and wait for its outcome, as Sidecar would before submitting S.
-			require.NoError(t, stream2.Send(batch))
-			original := readSnapshotBatchStatuses(t, stream2, 1)
-			test.RequireProtoElementsMatch(t, []*committerpb.TxStatus{
-				committerpb.NewTxStatusFromRef(a.Ref, committerpb.Status_COMMITTED),
-			}, original)
-
-			// Reconnect to VC-1 and include S in the flush of the batch that still holds A.
-			stream1, err := vc1.clients[0].StartValidateAndCommitStream(ctx)
-			require.NoError(t, err)
-			snapshot := newSnapshotBatchTx(t, dbEnv, tc.snapshotBlock, "requested")
-			snapshotBatch := &servicepb.VcBatch{Transactions: []*servicepb.VcTx{snapshot}}
-			if tc.mixedBatch {
-				snapshotBatch.Transactions = []*servicepb.VcTx{a, snapshot}
-			}
-			require.NoError(t, stream1.Send(snapshotBatch))
-			expectedSnapshot := committerpb.NewTxStatusFromRef(snapshot.Ref, tc.expectedStatus)
-			test.RequireProtoElementsMatch(t, []*committerpb.TxStatus{original[0], expectedSnapshot},
-				readSnapshotBatchStatuses(t, stream1, 2))
-			dbEnv.StatusExistsForNonDuplicateTxID(ctx, t, original)
-			require.Equal(t, map[string]*ValueVersion{"a": {Value: []byte("a"), Version: 0}},
-				dbEnv.FetchKeys(t, nsID, [][]byte{[]byte("a")}))
-
-			cloneName := snapshotDatabaseName(snapshot.Ref)
-			latest, err := dbEnv.DB.snapshotState.ReadLatest(ctx)
-			require.NoError(t, err)
-			if tc.openSnapshot {
-				test.RequireProtoEqual(t, prior, latest)
-				require.False(t, cloneExists(t, dbEnv.DB, cloneName))
-				rows := dbEnv.FetchKeys(t, committerpb.SnapshotNamespaceID, [][]byte{[]byte(snapshot.Ref.TxId)})
-				require.Empty(t, rows)
-			} else {
-				test.RequireProtoEqual(t, &committerpb.SnapshotState{
-					TxRef: snapshot.Ref, Status: committerpb.SnapshotState_PENDING, CloneDatabase: cloneName,
-				}, latest)
-				requireCloneHasRow(t, dbEnv.DB, cloneName, cloneRow{ns: nsID, key: []byte("a"), value: []byte("a")})
-			}
-
-			// Ordinary transactions still reach commit on the reconnected stream.
-			b := newSnapshotBatchWrite("b", nsID, tc.snapshotBlock+1)
-			c := newSnapshotBatchWrite("c", nsID, tc.snapshotBlock+2)
-			require.NoError(t, stream1.Send(&servicepb.VcBatch{Transactions: []*servicepb.VcTx{b, c}}))
-			test.RequireProtoElementsMatch(t, []*committerpb.TxStatus{
-				committerpb.NewTxStatusFromRef(b.Ref, committerpb.Status_COMMITTED),
-				committerpb.NewTxStatusFromRef(c.Ref, committerpb.Status_COMMITTED),
-			}, readSnapshotBatchStatuses(t, stream1, 2))
-		})
 	}
 }
 
@@ -1068,34 +965,11 @@ func BenchmarkPrepare(b *testing.B) {
 	}
 }
 
-func newSnapshotBatchTx(t *testing.T, dbEnv *DatabaseTestEnv, block uint64, label string) *servicepb.VcTx {
-	t.Helper()
-	ref := committerpb.NewTxRef(dbEnv.DBConf.Database+"-"+label, block, 0)
-	dropSnapshotCloneOnCleanup(t, dbEnv.DB, snapshotDatabaseName(ref))
-	return &servicepb.VcTx{
-		Ref:        ref,
-		Namespaces: []*applicationpb.TxNamespace{{NsId: committerpb.SnapshotNamespaceID}},
-	}
-}
-
-func newSnapshotBatchWrite(key, nsID string, block uint64) *servicepb.VcTx {
+func newSingleWriteTx(key, nsID string, block uint64) *servicepb.VcTx {
 	return &servicepb.VcTx{
 		Ref: committerpb.NewTxRef(key, block, 0),
 		Namespaces: []*applicationpb.TxNamespace{{
 			NsId: nsID, ReadWrites: []*applicationpb.ReadWrite{{Key: []byte(key), Value: []byte(key)}},
 		}},
 	}
-}
-
-func readSnapshotBatchStatuses(
-	t *testing.T, stream servicepb.ValidationAndCommitService_StartValidateAndCommitStreamClient, count int,
-) []*committerpb.TxStatus {
-	t.Helper()
-	statuses := make([]*committerpb.TxStatus, 0, count)
-	for len(statuses) < count {
-		batch, err := stream.Recv()
-		require.NoError(t, err)
-		statuses = append(statuses, resultStatuses(batch.TxResult)...)
-	}
-	return statuses
 }

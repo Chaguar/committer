@@ -144,22 +144,17 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 		start := time.Now()
 		prepTxs := newPreparedTransactions()
 
-		// After a reconnect, the same snapshot can arrive twice in one batch.
-		// Sending the first copy resets the batch's ID map. Keep its ID here
-		// so two workers don't try to make the same clone.
-		var sentSnapshotIDs map[TxID]struct{}
+		// A reconnect can put two copies of a transaction in one input batch.
+		// A snapshot split resets the current batch's ID map. Remember the IDs
+		// we already sent so we don't send another copy.
+		var forwardedIDs map[TxID]struct{}
 
 		for _, tx := range txBatch.Transactions {
 			tID := TxID(tx.Ref.TxId)
 			if _, ok := prepTxs.txIDToHeight[tID]; ok {
-				// It's possible to receive the same transaction multiple times within a batch
-				// if there's a connection issue between the coordinator and the vcservice.
-				// Although the coordinator does not send the same transaction more than once
-				// in a single batch, connection failures may cause the same transaction to
-				// appear in multiple batches. Because the vcservice's minBatchSize limit
-				// can merge these batches, the same transaction may appear multiple times
-				// within one batch.
-				// Hence, we detect such duplicate transactions and ignore them.
+				continue
+			}
+			if _, ok := forwardedIDs[tID]; ok {
 				continue
 			}
 			prepTxs.txIDToHeight[tID] = servicepb.NewHeightFromTxRef(tx.Ref)
@@ -181,15 +176,18 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 						return errors.Newf("[BUG] snapshot TX [%s] has more than one namespace", tID)
 					}
 					delete(prepTxs.txIDToHeight, tID)
-					if _, sent := sentSnapshotIDs[tID]; sent {
-						break
-					}
 
 					// After a stream disconnect, this VC can still hold a transaction that another VC
 					// has committed. Sidecar sees that result and sends a snapshot, even though the
 					// old copy is still here. Admission and clone creation skip mixed batches,
 					// and the database retry runs too late to fix that. Send the snapshot alone.
+					if forwardedIDs == nil {
+						forwardedIDs = make(map[TxID]struct{})
+					}
 					if len(prepTxs.txIDToHeight) != 0 {
+						for id := range prepTxs.txIDToHeight {
+							forwardedIDs[id] = struct{}{}
+						}
 						if err := p.forwardPreparedBatch(outgoingPreparedTransactions, prepTxs, start); err != nil {
 							return err
 						}
@@ -202,10 +200,7 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 					if err := p.forwardPreparedBatch(outgoingPreparedTransactions, prepTxs, start); err != nil {
 						return err
 					}
-					if sentSnapshotIDs == nil {
-						sentSnapshotIDs = make(map[TxID]struct{})
-					}
-					sentSnapshotIDs[tID] = struct{}{}
+					forwardedIDs[tID] = struct{}{}
 					prepTxs = newPreparedTransactions()
 					start = time.Now()
 					break

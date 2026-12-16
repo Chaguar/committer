@@ -7,16 +7,22 @@ SPDX-License-Identifier: Apache-2.0
 package test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/common/ledger/blkstorage"
+	"github.com/hyperledger/fabric-protos-go-apiv2/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Chaguar/committer/api/servicepb"
 	"github.com/Chaguar/committer/integration/runner"
+	"github.com/Chaguar/committer/loadgen/workload"
+	"github.com/Chaguar/committer/utils/testsig"
 )
 
 var failureScenarios = [][]string{
@@ -152,6 +158,113 @@ func TestCrashWhenNonIdle(t *testing.T) {
 	}, 5*time.Minute, 1*time.Second)
 }
 
+func TestSidecarRecoversTransactionFilter(t *testing.T) {
+	t.Parallel()
+	c := runner.NewRuntime(t, &runner.Config{})
+	c.OrdererEnv.StartServers(t)
+	c.Start(t, runner.CommitterTxPath)
+	c.CreateNamespacesAndCommit(t, "1")
+
+	// A well-formed request with an invalid endorsement still takes the snapshot
+	// submission path and receives a durable status, without needing a database clone.
+	makeSnapshot := func() *servicepb.LoadGenTx {
+		return c.TxBuilder.MakeTx(&applicationpb.Tx{
+			Namespaces:   []*applicationpb.TxNamespace{{NsId: committerpb.SnapshotNamespaceID}},
+			Endorsements: testsig.CreateEndorsementsForThresholdRule([]byte("invalid")),
+		})
+	}
+	makeRejection := func() *servicepb.LoadGenTx {
+		return c.TxBuilder.MakeTx(&applicationpb.Tx{Namespaces: []*applicationpb.TxNamespace{{NsId: "1"}}})
+	}
+	makeOrdinary := func(key string) *servicepb.LoadGenTx {
+		return c.TxBuilder.MakeTx(&applicationpb.Tx{
+			Namespaces: []*applicationpb.TxNamespace{{
+				NsId:        "1",
+				BlindWrites: []*applicationpb.Write{{Key: []byte(key)}},
+			}},
+		})
+	}
+
+	// Step 1: Submit complete blocks so an orderer timer cannot split the mixed fixture.
+	t.Log("Step 1: Commit blocks live and capture transaction filters")
+	ordinary := makeOrdinary("before-recovery")
+	cases := []struct {
+		name string
+		txs  []*servicepb.LoadGenTx
+		want []byte
+	}{
+		{
+			name: "mixed",
+			txs:  []*servicepb.LoadGenTx{ordinary, makeSnapshot(), makeRejection()},
+			want: []byte{
+				byte(committerpb.Status_COMMITTED),
+				byte(committerpb.Status_ABORTED_SIGNATURE_INVALID),
+				byte(committerpb.Status_MALFORMED_NO_WRITES),
+			},
+		},
+		{
+			name: "snapshot only",
+			txs:  []*servicepb.LoadGenTx{makeSnapshot()},
+			want: []byte{byte(committerpb.Status_ABORTED_SIGNATURE_INVALID)},
+		},
+		{
+			name: "rejection only",
+			txs:  []*servicepb.LoadGenTx{makeRejection()},
+			want: []byte{byte(committerpb.Status_MALFORMED_NO_WRITES)},
+		},
+		{
+			name: "locally finalized",
+			txs:  []*servicepb.LoadGenTx{c.TxBuilder.MakeTxWithID("", &applicationpb.Tx{})},
+			want: []byte{byte(committerpb.Status_MALFORMED_MISSING_TX_ID)},
+		},
+		{
+			name: "cross-block duplicate",
+			txs:  []*servicepb.LoadGenTx{ordinary},
+			want: []byte{byte(committerpb.Status_REJECTED_DUPLICATE_TX_ID)},
+		},
+	}
+
+	startBlockNum := c.NextExpectedBlockNumber
+	nextBlockNum := startBlockNum + uint64(len(cases))
+	liveFilters := make([][]byte, len(cases))
+	for i, tc := range cases {
+		blockNum := startBlockNum + uint64(i)
+		block := workload.MapToOrdererBlock(blockNum, tc.txs)
+		require.NoError(t, c.OrdererEnv.Orderer.SubmitBlock(t.Context(), block))
+		liveFilters[i] = readTransactionFilter(t, c, blockNum)
+		require.Equal(t, tc.want, liveFilters[i], "live %s block %d", tc.name, blockNum)
+	}
+
+	// Step 2: Wait for the durable watermark before resetting Sidecar. Without it,
+	// the trailing blocks could be processed live instead of recovered.
+	t.Log("Step 2: Wait for Coordinator to persist the next block number")
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		next, err := c.CoordinatorClient.GetNextBlockNumberToCommit(ctx, nil)
+		require.NoError(ct, err)
+		require.Equal(ct, nextBlockNum, next.GetNumber())
+	}, 30*time.Second, 100*time.Millisecond)
+
+	// Step 3: Keep VC state intact and rebuild the local transaction filters from it.
+	t.Log("Step 3: Reset Sidecar's local store and compare recovered filters")
+	c.Sidecar.Stop(t)
+	require.NoError(t, blkstorage.ResetBlockStore(c.SystemConfig.LedgerPath))
+	c.Sidecar.Restart(t)
+
+	for i, tc := range cases {
+		blockNum := startBlockNum + uint64(i)
+		recovered := readTransactionFilter(t, c, blockNum)
+		require.Equal(t, liveFilters[i], recovered, "recovered %s block %d", tc.name, blockNum)
+	}
+
+	// Step 4: Verify recovery hands off to live processing at the next block.
+	t.Log("Step 4: Commit the next block after recovery")
+	block := workload.MapToOrdererBlock(nextBlockNum, []*servicepb.LoadGenTx{makeOrdinary("after-recovery")})
+	require.NoError(t, c.OrdererEnv.Orderer.SubmitBlock(t.Context(), block))
+	require.Equal(t, []byte{byte(committerpb.Status_COMMITTED)}, readTransactionFilter(t, c, nextBlockNum))
+}
+
 func stopServices(t *testing.T, c *runner.CommitterRuntime, serviceNames []string) {
 	t.Helper()
 	for _, s := range serviceNames {
@@ -192,4 +305,18 @@ func restartServices(t *testing.T, c *runner.CommitterRuntime, serviceNames []st
 		}
 		time.Sleep(2 * time.Second) // between restart, wait for a few seconds.
 	}
+}
+
+func readTransactionFilter(t *testing.T, c *runner.CommitterRuntime, number uint64) []byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var filter []byte
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		block, err := c.NotifyClient.GetBlockByNumber(ctx, &committerpb.BlockNumber{Number: number})
+		require.NoError(ct, err)
+		require.Greater(ct, len(block.GetMetadata().GetMetadata()), int(common.BlockMetadataIndex_TRANSACTIONS_FILTER))
+		filter = block.Metadata.Metadata[common.BlockMetadataIndex_TRANSACTIONS_FILTER]
+	}, 30*time.Second, 100*time.Millisecond, "block %d not available", number)
+	return filter
 }

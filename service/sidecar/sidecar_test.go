@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
@@ -754,6 +755,76 @@ func (env *sidecarTestEnv) requireBlock(
 	return block
 }
 
+func TestAppendMissingBlockSkipsLocallyFinalizedPositions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	blocks := make(chan *common.Block, 1)
+	client := &recoveryStatusClient{}
+	block := &common.Block{
+		Header: &common.BlockHeader{Number: 1},
+		Data:   &common.BlockData{Data: [][]byte{{0xff}}},
+	}
+
+	require.NoError(t, appendMissingBlock(ctx, client, block, channel.NewWriter(ctx, blocks)))
+	require.Empty(t, client.queries)
+	require.Len(t, blocks, 1)
+	require.Equal(t, []byte{byte(committerpb.Status_MALFORMED_BAD_ENVELOPE)}, (<-blocks).Metadata.Metadata[statusIdx])
+}
+
+func TestAppendMissingBlockMatchesStoredStatusToPosition(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		blockNum uint64
+		txNum    uint32
+		want     byte
+	}{
+		{name: "matching height", blockNum: 1, txNum: 1, want: byte(committerpb.Status_MALFORMED_NO_WRITES)},
+		{name: "different block", blockNum: 0, txNum: 1, want: duplicate},
+		{name: "different index", blockNum: 1, txNum: 0, want: duplicate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			blocks := make(chan *common.Block, 1)
+			txb := workload.TxBuilder{ChannelID: "ch1"}
+			rejection := txb.MakeTx(&applicationpb.Tx{
+				Namespaces:   []*applicationpb.TxNamespace{{NsId: "1"}},
+				Endorsements: dummyEndorsements(1),
+			})
+			client := &recoveryStatusClient{results: []*committerpb.TxStatus{
+				committerpb.NewTxStatus(committerpb.Status_MALFORMED_NO_WRITES, rejection.Id, tc.blockNum, tc.txNum),
+			}}
+			block := &common.Block{
+				Header: &common.BlockHeader{Number: 1},
+				Data: &common.BlockData{Data: [][]byte{
+					{0xff}, rejection.SerializedEnvelope, rejection.SerializedEnvelope,
+				}},
+			}
+
+			require.NoError(t, appendMissingBlock(ctx, client, block, channel.NewWriter(ctx, blocks)))
+			require.Equal(t, [][]string{{rejection.Id}}, client.queries)
+			require.Len(t, blocks, 1)
+			require.Equal(t, []byte{byte(committerpb.Status_MALFORMED_BAD_ENVELOPE), tc.want, duplicate},
+				(<-blocks).Metadata.Metadata[statusIdx])
+		})
+	}
+}
+
+func TestAppendMissingBlockFailsWithoutRequiredStatus(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	blocks := make(chan *common.Block, 1)
+	client := &recoveryStatusClient{}
+	snapshot := makeSnapshotTxForTest(t, "ch1")
+	block := workload.MapToOrdererBlock(1, []*servicepb.LoadGenTx{snapshot})
+
+	err := appendMissingBlock(ctx, client, block, channel.NewWriter(ctx, blocks))
+	require.ErrorContains(t, err, snapshot.Id)
+	require.Equal(t, [][]string{{snapshot.Id}}, client.queries)
+	require.Empty(t, blocks)
+}
+
 func TestConstructStatuses(t *testing.T) {
 	t.Parallel()
 	statuses := []*committerpb.TxStatus{
@@ -921,4 +992,17 @@ func TestSidecarRecoveryUpdatesOrdererEndpointsBeforeLedgerRecovery(t *testing.T
 
 	t.Log("Verify normal operation continues with recovered state")
 	env.sendTransactionsAndEnsureCommitted(newCtx, t, 12)
+}
+
+type recoveryStatusClient struct {
+	servicepb.CoordinatorClient
+	queries [][]string
+	results []*committerpb.TxStatus
+}
+
+func (c *recoveryStatusClient) GetTransactionsStatus(
+	_ context.Context, batch *committerpb.TxIDsBatch, _ ...grpc.CallOption,
+) (*servicepb.TxStatusBatch, error) {
+	c.queries = append(c.queries, batch.TxIds)
+	return &servicepb.TxStatusBatch{TxResult: servicepb.NewTxResults(c.results)}, nil
 }

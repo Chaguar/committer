@@ -89,7 +89,6 @@ func TestBlockDelivery(t *testing.T) {
 		require.NoError(t, err)
 
 		_, err = stream.Recv()
-		require.Error(t, err)
 		require.Equal(t, codes.Unimplemented, status.Code(err))
 	})
 
@@ -99,7 +98,6 @@ func TestBlockDelivery(t *testing.T) {
 		require.NoError(t, err)
 
 		_, err = stream.Recv()
-		require.Error(t, err)
 		require.Equal(t, codes.Unimplemented, status.Code(err))
 	})
 }

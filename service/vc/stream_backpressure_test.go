@@ -47,6 +47,7 @@ func TestVCStreamReconnectUnderBackpressure(t *testing.T) {
 		tx := &servicepb.VcTx{Ref: ref}
 		status := committerpb.Status_COMMITTED
 		if i == len(batches)-1 {
+			// The last batch never enters the old queue; replay must return its supplied invalid status.
 			status = committerpb.Status_ABORTED_SIGNATURE_INVALID
 			tx.PrelimInvalidTxStatus = new(status)
 		} else {

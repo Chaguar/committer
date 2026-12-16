@@ -211,7 +211,7 @@ GetConfigTransaction(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*
 ```go
 NoPendingTransactionProcessing(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*wrapperspb.BoolValue, error)
 ```
-  * This API returns true when all previously submitted transactions have been processed. It is polled by the Sidecar during recovery, while no block-processing stream is active. Because the Validator-Committer keeps producing statuses into the coordinator's bounded status queue even when no stream is draining it, each call drains and discards any queued statuses. This frees the blocked Validator-Committer writers so processing can complete; discarding is safe because the statuses are already durable in the state database and the Sidecar recovers them from there. Without this drain, a backlog larger than the queue capacity would deadlock the recovery handshake.
+  * This API returns true once all transactions admitted to downstream queues have produced a result and no results remain queued for the next stream. During recovery, while no block-processing stream is active, each poll drains queued results so a full queue cannot block Validator-Committer writers. The Sidecar queries the state database for durable statuses and replays unfinished blocks, including transactions received but not admitted before disconnect.
 
 ## 7. Failure and Recovery
 

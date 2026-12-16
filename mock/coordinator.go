@@ -70,7 +70,7 @@ func (c *Coordinator) SetLastCommittedBlockNumber(
 	return nil, nil
 }
 
-// GetNextBlockNumberToCommit returns the next expected block number to be received by the coordinator.
+// GetNextBlockNumberToCommit returns the block after the last reported commit, or zero if none was reported.
 func (c *Coordinator) GetNextBlockNumberToCommit(
 	context.Context,
 	*emptypb.Empty,
@@ -181,19 +181,11 @@ func (c *Coordinator) sendTxsValidationStatus(
 				Status: committerpb.Status_COMMITTED,
 			})
 		}
-		var nextBlock uint64
-		for _, result := range info {
-			nextBlock = max(nextBlock, result.Ref.BlockNum+1)
-		}
 		rand.Shuffle(len(info), func(i, j int) { info[i], info[j] = info[j], info[i] })
 
 		for len(info) > 0 {
 			chunkSize := utils.RandIntN(uint64(len(info))) + 1
-			var nextBlockAfterChunk uint64
-			if chunkSize == uint64(len(info)) {
-				nextBlockAfterChunk = nextBlock
-			}
-			if err := c.sendTxsStatusChunk(stream, info[:chunkSize], nextBlockAfterChunk); err != nil {
+			if err := c.sendTxsStatusChunk(stream, info[:chunkSize]); err != nil {
 				return err
 			}
 			count := int32(chunkSize) //nolint:gosec
@@ -207,7 +199,6 @@ func (c *Coordinator) sendTxsValidationStatus(
 func (c *Coordinator) sendTxsStatusChunk(
 	stream servicepb.Coordinator_BlockProcessingServer,
 	txs []*committerpb.TxStatus,
-	nextBlock uint64,
 ) error {
 	b := &servicepb.TxStatusBatch{
 		TxResult: make([]*servicepb.TxResult, len(txs)),
@@ -218,13 +209,6 @@ func (c *Coordinator) sendTxsStatusChunk(
 		s := committerpb.NewTxStatusFromRef(info.Ref, info.Status)
 		b.TxResult[i] = &servicepb.TxResult{Status: s}
 		c.txsStatus.addIfNotExist(info.Ref.TxId, s)
-	}
-	// Sidecar recovery reads the cache, so publish the height once the whole batch is
-	// cached, even if the last status send fails. Non-final chunks pass zero.
-	for current := c.nextBlock.Load(); nextBlock > current; current = c.nextBlock.Load() {
-		if c.nextBlock.CompareAndSwap(current, nextBlock) {
-			break
-		}
 	}
 	if err := stream.Send(b); err != nil {
 		return errors.Wrap(err, "failed to send status")

@@ -37,21 +37,21 @@ func TestCoordinatorBlockProcessing(t *testing.T) {
 		committerpb.NewTxStatus(committerpb.Status_MALFORMED_BAD_ENVELOPE, "rejected-tx", 5, 0),
 	}}))
 	requireStatusCount(t, stream, 1)
-	requireNextBlock(t, client, 6)
+	requireNextBlock(t, client, 0)
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		idle, idleErr := client.NoPendingTransactionProcessing(t.Context(), nil)
 		require.NoError(ct, idleErr)
 		require.True(ct, idle.GetValue())
 	}, 5*time.Second, 10*time.Millisecond)
 
-	// Step 2: an empty batch has no block number, and an older block must not lower it.
+	// Step 2: processing empty and nonempty batches does not advance the reported height.
 	t.Log("Step 2: an empty batch, then an older block")
 	require.NoError(t, stream.Send(&servicepb.CoordinatorBatch{}))
 	require.NoError(t, stream.Send(&servicepb.CoordinatorBatch{Txs: []*servicepb.TxWithRef{
 		{Ref: committerpb.NewTxRef("old-tx", 3, 0)},
 	}}))
 	requireStatusCount(t, stream, 1)
-	requireNextBlock(t, client, 6)
+	requireNextBlock(t, client, 0)
 
 	t.Log("Step 3: SetLastCommittedBlockNumber sets the next block")
 	_, err = client.SetLastCommittedBlockNumber(t.Context(), &servicepb.BlockRef{Number: 9})
@@ -72,6 +72,8 @@ func TestCoordinatorDisconnectRetiresUnfinishedWork(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		c := NewMockCoordinator()
+		_, err := c.SetLastCommittedBlockNumber(t.Context(), &servicepb.BlockRef{Number: 1})
+		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		first := newCoordinatorTestStream(ctx, 1, "sent", "blocked", "queued")
@@ -100,12 +102,16 @@ func TestCoordinatorDisconnectRetiresUnfinishedWork(t *testing.T) {
 		require.Equal(t, "blocked", cached.TxResult[1].Status.Ref.TxId)
 		next, err := c.GetNextBlockNumberToCommit(t.Context(), nil)
 		require.NoError(t, err)
-		require.EqualValues(t, 3, next.Number, "recovery must replay the batch with no cached status")
+		require.EqualValues(t, 2, next.Number, "cached results must not advance the reported height")
 
 		reconnectCtx, disconnect := context.WithCancel(t.Context())
 		defer disconnect()
-		second := newCoordinatorTestStream(reconnectCtx, next.Number, "queued")
+		second := newCoordinatorTestStream(reconnectCtx, next.Number, "blocked", "queued")
 		go func() { done <- c.BlockProcessing(second) }()
+		result, ok = second.results.Read()
+		require.True(t, ok)
+		require.Equal(t, "blocked", result.TxResult[0].Status.Ref.TxId)
+		require.EqualValues(t, 2, result.TxResult[0].Status.Ref.BlockNum)
 		result, ok = second.results.Read()
 		require.True(t, ok)
 		require.Equal(t, "queued", result.TxResult[0].Status.Ref.TxId)

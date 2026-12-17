@@ -188,6 +188,7 @@ func TestSidecarRecoversTransactionFilter(t *testing.T) {
 	// Step 1: Submit complete blocks so an orderer timer cannot split the mixed fixture.
 	t.Log("Step 1: Commit blocks live and capture transaction filters")
 	ordinary := makeOrdinary("before-recovery")
+	rejection := makeRejection()
 	cases := []struct {
 		name string
 		txs  []*servicepb.LoadGenTx
@@ -195,11 +196,12 @@ func TestSidecarRecoversTransactionFilter(t *testing.T) {
 	}{
 		{
 			name: "mixed",
-			txs:  []*servicepb.LoadGenTx{ordinary, makeSnapshot(), makeRejection()},
+			txs:  []*servicepb.LoadGenTx{ordinary, makeSnapshot(), rejection, rejection},
 			want: []byte{
 				byte(committerpb.Status_COMMITTED),
 				byte(committerpb.Status_ABORTED_SIGNATURE_INVALID),
 				byte(committerpb.Status_MALFORMED_NO_WRITES),
+				byte(committerpb.Status_REJECTED_DUPLICATE_TX_ID),
 			},
 		},
 		{

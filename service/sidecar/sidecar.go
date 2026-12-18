@@ -457,7 +457,7 @@ func appendMissingBlock(
 	txIDs := make([]string, 0, pending)
 	expectedHeight := make([]*committerpb.TxRef, 0, pending)
 	for i, tx := range withStatus.txs {
-		// Locally finalized statuses are not stored in the database.
+		// Mapping fills statuses here only when they cannot be stored for this position.
 		if withStatus.txStatus[i] != statusNotYetValidated {
 			continue
 		}

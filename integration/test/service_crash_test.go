@@ -215,7 +215,7 @@ func TestSidecarRecoversTransactionFilter(t *testing.T) {
 			want: []byte{byte(committerpb.Status_MALFORMED_NO_WRITES)},
 		},
 		{
-			name: "locally finalized",
+			name: "missing TX ID",
 			txs:  []*servicepb.LoadGenTx{c.TxBuilder.MakeTxWithID("", &applicationpb.Tx{})},
 			want: []byte{byte(committerpb.Status_MALFORMED_MISSING_TX_ID)},
 		},

@@ -732,10 +732,12 @@ func TestPrepareSnapshotAbortTx(t *testing.T) {
 	require.Equal(t, [][]byte{key}, writes.keys)
 	require.Equal(t, [][]byte{[]byte("abort")}, writes.values)
 	require.Equal(t, []TxID{txs[0]}, prepared.readToTxIDs[newCmpRead(committerpb.CheckpointNamespaceID, key, nil)])
-	require.NotNil(t, prepared.checkpoint)
-	test.RequireProtoEqual(t, ref, prepared.checkpoint.ref)
-	require.EqualValues(t, 8, prepared.checkpoint.snapshotBlockNum)
-	require.Equal(t, []byte("abort"), prepared.checkpoint.value)
+	require.Len(t, prepared.checkpoints, 1)
+	checkpoint := prepared.checkpoints[txs[0]]
+	require.NotNil(t, checkpoint)
+	test.RequireProtoEqual(t, ref, checkpoint.ref)
+	require.EqualValues(t, 8, checkpoint.snapshotBlockNum)
+	require.Equal(t, []byte("abort"), checkpoint.value)
 }
 
 // TestPrepareCheckpointTx verifies that a _checkpoint TX retains its single versioned
@@ -793,11 +795,13 @@ func TestPrepareCheckpointTx(t *testing.T) {
 	ensurePreparedTx(t, expectedPreparedTxs, preparedTxs)
 	// No _meta namespace-version read must be created for the checkpoint TX.
 	require.NotContains(t, preparedTxs.nsToReads, committerpb.MetaNamespaceID)
-	require.NotNil(t, preparedTxs.checkpoint)
-	require.Equal(t, txs[0], preparedTxs.checkpoint.txID)
-	require.EqualValues(t, 8, preparedTxs.checkpoint.snapshotBlockNum)
-	test.RequireProtoEqual(t, tx.Transactions[0].Ref, preparedTxs.checkpoint.ref)
-	require.Equal(t, hashValue, preparedTxs.checkpoint.value)
+	require.Len(t, preparedTxs.checkpoints, 1)
+	checkpoint := preparedTxs.checkpoints[txs[0]]
+	require.NotNil(t, checkpoint)
+	require.Equal(t, txs[0], checkpoint.txID)
+	require.EqualValues(t, 8, checkpoint.snapshotBlockNum)
+	test.RequireProtoEqual(t, tx.Transactions[0].Ref, checkpoint.ref)
+	require.Equal(t, hashValue, checkpoint.value)
 }
 
 func TestInvalidatePreparedCheckpoint(t *testing.T) {
@@ -815,12 +819,13 @@ func TestInvalidatePreparedCheckpoint(t *testing.T) {
 			ref := committerpb.NewTxRef("checkpoint", 50, 0)
 			prep := newCheckpointPreparedTx(ref, 42, checkpointDigest("hash"))
 			validated := newValidatedTxsFromPrepared(prep)
-			require.NotNil(t, prep.checkpoint)
-			require.Same(t, prep.checkpoint, validated.checkpoint)
+			checkpoint := prep.checkpoints[TxID(ref.TxId)]
+			require.NotNil(t, checkpoint)
+			require.Same(t, checkpoint, validated.checkpoint)
 
 			validated.updateInvalidTxs([]TxID{tc.invalidTxID}, committerpb.Status_REJECTED_DUPLICATE_TX_ID)
 			if tc.wantRetained {
-				require.Same(t, prep.checkpoint, validated.checkpoint)
+				require.Same(t, checkpoint, validated.checkpoint)
 			} else {
 				require.Nil(t, validated.checkpoint)
 				require.NotContains(t, validated.newWrites, tc.invalidTxID)
@@ -845,7 +850,7 @@ func TestInvalidatePreparedSnapshotAbort(t *testing.T) {
 			t.Parallel()
 			prep := newSnapshotAbortPreparedTx(committerpb.NewTxRef(abortTxID, 50, 0), 42)
 			validated := newValidatedTxsFromPrepared(prep)
-			abort := prep.checkpoint
+			abort := prep.checkpoints[abortTxID]
 			require.NotNil(t, abort)
 			require.Same(t, abort, validated.checkpoint)
 

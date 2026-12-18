@@ -54,7 +54,7 @@ type (
 
 		invalidTxIDStatus map[TxID]committerpb.Status // Maps txIDs to the status.
 		txIDToHeight      transactionIDToHeight       // Maps txIDs to height in the blockchain.
-		checkpoint        *checkpointTx
+		checkpoints       map[TxID]*checkpointTx
 	}
 
 	transactionIDToHeight map[TxID]*servicepb.Height
@@ -252,7 +252,7 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 		}
 
 		var err error
-		prepTxs.checkpoint, err = checkpointWriteInBatch(prepTxs)
+		prepTxs.checkpoints, err = checkpointWritesInBatch(prepTxs)
 		if err != nil {
 			return fmt.Errorf("failed to prepare checkpoint: %w", err)
 		}
@@ -454,10 +454,9 @@ func (nr namespaceToReads) empty() bool {
 	return true
 }
 
-// checkpointWriteInBatch extracts one checkpoint transaction. A malformed or second write
-// fails the prepared batch so no unchecked checkpoint write can commit.
-func checkpointWriteInBatch(prepTx *preparedTransactions) (*checkpointTx, error) {
-	var cp *checkpointTx
+// checkpointWritesInBatch extracts checkpoint candidates for snapshot validation.
+func checkpointWritesInBatch(prepTx *preparedTransactions) (map[TxID]*checkpointTx, error) {
+	var checkpoints map[TxID]*checkpointTx
 	for txID, nsWrites := range prepTx.txIDToNsNewWrites {
 		w := nsWrites[committerpb.CheckpointNamespaceID]
 		if w.empty() {
@@ -467,19 +466,18 @@ func checkpointWriteInBatch(prepTx *preparedTransactions) (*checkpointTx, error)
 		if err != nil {
 			return nil, fmt.Errorf("checkpoint TX %s has an undecodable key: %w", txID, err)
 		}
+		// A malformed value that bypasses sidecar validation must not reach digest comparison.
 		if !servicepb.IsValidCheckpointValue(w.values[0]) {
 			return nil, errors.Newf("checkpoint TX %s has an invalid value", txID)
 		}
-		if cp != nil {
-			return nil, errors.Newf(
-				"a batch carries at most one checkpoint, but it has both TX %s and TX %s", cp.txID, txID,
-			)
+		if checkpoints == nil {
+			checkpoints = make(map[TxID]*checkpointTx)
 		}
 		h := prepTx.txIDToHeight[txID]
-		cp = &checkpointTx{
+		checkpoints[txID] = &checkpointTx{
 			txID: txID, ref: committerpb.NewTxRef(string(txID), h.BlockNum, h.TxNum),
 			snapshotBlockNum: blockNum, value: w.values[0],
 		}
 	}
-	return cp, nil
+	return checkpoints, nil
 }

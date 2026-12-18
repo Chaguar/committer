@@ -8,6 +8,7 @@ package statedb
 
 import (
 	"net"
+	"net/url"
 	"testing"
 	"time"
 
@@ -51,7 +52,8 @@ func TestDataSourceName(t *testing.T) {
 				p.TLS.Mode = connection.OneSideTLSMode
 				p.TLS.CACertPath = "/path/to/ca.pem"
 			},
-			expectedDSN: "postgres://user:pass@localhost:5433/mydb?sslmode=verify-full&sslrootcert=/path/to/ca.pem",
+			expectedDSN: "postgres://user:pass@localhost:5433/mydb?" +
+				"sslmode=verify-full&sslrootcert=%2Fpath%2Fto%2Fca.pem",
 		},
 		{
 			name:        "mutual TLS mode returns error",
@@ -95,6 +97,66 @@ func TestDataSourceName(t *testing.T) {
 			assert.Equal(t, tt.expectedDSN, dsn)
 		})
 	}
+}
+
+// TestDataSourceNameSpecialCharacters verifies that user-provided values containing
+// URL-reserved characters survive the round trip through the driver's DSN parser.
+func TestDataSourceNameSpecialCharacters(t *testing.T) {
+	t.Parallel()
+
+	for _, password := range []string{
+		"pa/ss", "pa#ss", "pa?ss", "pa%ss", "pa%41ss", "pa@ss", "pa:ss", "pa ss", `p\a'ss"`, "p&a=s+s;",
+		`/#?%@:&=+$,;[] \'"`,
+	} {
+		t.Run(password, func(t *testing.T) {
+			t.Parallel()
+
+			p := DataSourceNameParams{
+				Username:        "us:er@x",
+				Password:        password,
+				Database:        "my/db?#",
+				EndpointsString: "host1:1111,host2:2222",
+				TLS:             TLSConfig{Mode: connection.NoneTLSMode},
+			}
+			dsn, err := DataSourceName(p)
+			require.NoError(t, err)
+
+			poolConfig, err := pgxpool.ParseConfig(dsn)
+			require.NoError(t, err)
+			connConfig := poolConfig.ConnConfig
+			require.Equal(t, p.Username, connConfig.User)
+			require.Equal(t, password, connConfig.Password)
+			require.Equal(t, p.Database, connConfig.Database)
+			require.Equal(t, "host1", connConfig.Host)
+			require.Equal(t, uint16(1111), connConfig.Port)
+			require.Len(t, connConfig.Fallbacks, 1)
+			require.Equal(t, "host2", connConfig.Fallbacks[0].Host)
+			require.Equal(t, uint16(2222), connConfig.Fallbacks[0].Port)
+		})
+	}
+}
+
+// TestDataSourceNameSpecialCharactersInCACertPath checks the CA path at the URL level,
+// since the driver would try to read the (non-existent) CA file while parsing.
+func TestDataSourceNameSpecialCharactersInCACertPath(t *testing.T) {
+	t.Parallel()
+
+	caCertPath := "/path with space/c&a#?%.pem"
+	dsn, err := DataSourceName(DataSourceNameParams{
+		Username:        "user",
+		Database:        "mydb",
+		EndpointsString: "localhost:5433",
+		TLS:             TLSConfig{Mode: connection.OneSideTLSMode, CACertPath: caCertPath},
+		LoadBalance:     true,
+	})
+	require.NoError(t, err)
+
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	query := u.Query()
+	require.Equal(t, caCertPath, query.Get("sslrootcert"))
+	require.Equal(t, "verify-full", query.Get("sslmode"))
+	require.Equal(t, "true", query.Get("load_balance"))
 }
 
 func TestConfigureConnReadDeadline(t *testing.T) {

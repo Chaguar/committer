@@ -778,7 +778,7 @@ func TestSnapshotAfterVCStreamReconnect(t *testing.T) {
 			name:           "prior snapshot open",
 			openSnapshot:   true,
 			snapshotBlock:  983002,
-			expectedStatus: committerpb.Status_REJECTED_SNAPSHOT_IN_PROGRESS,
+			expectedStatus: committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT,
 		},
 		{name: "mixed message", mixedBatch: true, snapshotBlock: 983003, expectedStatus: committerpb.Status_COMMITTED},
 	} {

@@ -89,7 +89,9 @@ func (vcm *validatorCommitterManager) run(ctx context.Context) error {
 		return nil
 	})
 
-	connections, connErr := connection.NewConnectionPerEndpoint(c.clientConfig)
+	// Let the manager observe stream failures and requeue pending transactions rather than
+	// letting gRPC retry an unacknowledged stream behind the manager's back.
+	connections, connErr := connection.NewConnectionPerEndpoint(c.clientConfig, grpc.WithDisableRetry())
 	if connErr != nil {
 		return fmt.Errorf("failed to create connection to validator persister: %w", connErr)
 	}
@@ -161,9 +163,8 @@ func (vc *validatorCommitter) sendTransactionsAndForwardStatus(
 		//       receiveStatusAndForwardToOutput reachable on every stream failure: a batch whose
 		//       statuses were already queued would be re-sent, the vcservice would re-emit those
 		//       statuses, and Service.numTxsInProgress would be decremented twice for one
-		//       transaction. That breaks the numTxsInProgress >= readyCount >= 0 invariant that
-		//       NoPendingTransactionProcessing relies on to report idle, so the sidecar could
-		//       never re-establish its stream.
+		//       transaction. The idle handshake relies on retiring each admitted transaction
+		//       exactly once; a duplicate decrement could report idle early or prevent reconnect.
 		return vc.receiveStatusAndForwardToOutput(ctx, stream, outputValidatedTxsNode, outputTxsStatus)
 	})
 

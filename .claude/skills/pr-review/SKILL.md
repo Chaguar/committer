@@ -68,7 +68,7 @@ Ground every finding in evidence. Before posting any comment:
 
 **Chain of Thought:** Write analysis to `PR_<NUMBER>_REVIEW.md` first:
 1. Read diff → Write analysis with findings, evidence locations, and confidence levels
-2. Re-read and remove false positives
+2. Re-read and remove false positives. Move each removed item to **Considered and Dropped** with its reason; do not delete it. A maintainability finding you can't prove becomes a question that names what you checked, not a deletion
 3. Present the review to the user and **ask for explicit permission** before posting any comments to GitHub
 4. Only post `gh` commands after the user approves
 
@@ -83,19 +83,41 @@ gh pr diff <PR_NUMBER> --repo Chaguar/committer
 
 ### 2. Create Local Review Document
 
-Write `PR_<NUMBER>_REVIEW.md` with: Summary, Scope Creep Check, Compliance Check (against `@guidelines.md` and `@AGENTS.md`), File-by-File Analysis, Architecture Impact, Security Analysis, Configuration Impact, Performance Considerations, Migration Strategy, Testing Recommendations, Documentation Impact.
+Write `PR_<NUMBER>_REVIEW.md` with: Summary, Scope Creep Check, Compliance Check (against `@guidelines.md` and `@AGENTS.md`), File-by-File Analysis, **Removed Code**, Architecture Impact, **Design and Maintainability**, Security Analysis, Configuration Impact, Performance Considerations, Migration Strategy, Testing Recommendations, Documentation Impact, **Considered and Dropped**.
 
-### 3. Request Permission to Post
+- **Removed Code** lists every removed or moved comment, check, and helper, with what each one did and where (if anywhere) that now lives.
+- **Design and Maintainability** holds one result per probe from step 3, including "nothing found".
+- **Considered and Dropped** lists every candidate finding you decided not to post, with the reason.
 
-Present the review document to the user and ask: **"Ready to post this review to GitHub? (yes/no)"**. Do NOT proceed to steps 4-5 until the user explicitly approves. The user may request changes to the review before posting.
+### 3. Maintainability Pass
 
-### 4. Post Summary Comment
+Run the probes in [references/maintainability.md](references/maintainability.md) as a **separate subagent with fresh context**. Give it:
+
+- the PR number;
+- the path of a checkout of the PR head;
+- the base ref;
+- the reference file.
+
+Do not give it your correctness findings or verdicts. A reviewer that has already
+judged the code correct tends to explain a design problem away instead of reporting
+it.
+
+Merge its results into the review document:
+
+- **Design and Maintainability:** one result per probe.
+- **Considered and Dropped:** every hit you decide not to post, with the reason.
+
+### 4. Request Permission to Post
+
+Present the review document to the user and ask: **"Ready to post this review to GitHub? (yes/no)"**. Do NOT proceed to steps 5-6 until the user explicitly approves. The user may request changes to the review before posting.
+
+### 5. Post Summary Comment
 
 ```bash
 gh pr review <PR_NUMBER> --repo Chaguar/committer --comment --body "<REVIEW_SUMMARY>"
 ```
 
-### 5. Post Inline Comments
+### 6. Post Inline Comments
 
 **Always batch all inline comments into a single API call.** Never post comments one by one — one review submission with all comments creates a cohesive review and avoids spamming the PR timeline with separate notifications.
 
@@ -565,6 +587,10 @@ Before finalizing:
 - [ ] Service lifecycle and metrics wiring checked when changed
 - [ ] Memory bounds, allocations, and GC evidence checked for performance-sensitive changes
 - [ ] Pre-existing bugs flagged for fix in same PR
+- [ ] Maintainability pass run in a fresh subagent; every probe recorded in **Design and Maintainability**
+- [ ] New regression tests run on the base commit and shown to fail there
+- [ ] Removed and moved comments listed in **Removed Code**, each with where its reason now lives
+- [ ] Dropped candidates listed in **Considered and Dropped**
 - [ ] Local review document written FIRST
 - [ ] All findings verified via search before commenting
 - [ ] Summary + inline comments posted as `COMMENT` only

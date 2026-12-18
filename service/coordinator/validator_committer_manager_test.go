@@ -313,6 +313,17 @@ func TestValidatorCommitterManagerX(t *testing.T) {
 	})
 }
 
+func TestValidatorCommitterManagerDisconnectBeforeFirstResponse(t *testing.T) {
+	t.Parallel()
+	env := newVcMgrTestEnv(t, 1)
+	env.requireConnectionMetrics(t, 0, connection.Connected, 0)
+
+	// The mock has registered its stream but won't respond until it receives a batch.
+	env.mockVCGrpcServers.ServersStop[0]()
+	test.ReserveWhileServerDown(t, env.mockVCGrpcServers.Configs[0])
+	env.requireConnectionMetrics(t, 0, connection.Disconnected, 1)
+}
+
 func TestValidatorCommitterManagerRecovery(t *testing.T) {
 	t.Parallel()
 	env := newVcMgrTestEnv(t, 1)

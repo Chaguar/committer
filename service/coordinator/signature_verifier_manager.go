@@ -94,7 +94,9 @@ func (svm *signatureVerifierManager) run(ctx context.Context) error {
 		return nil
 	})
 
-	connections, connErr := connection.NewConnectionPerEndpoint(c.clientConfig)
+	// Let the manager observe stream failures and requeue pending transactions rather than
+	// letting gRPC retry an unacknowledged stream behind the manager's back.
+	connections, connErr := connection.NewConnectionPerEndpoint(c.clientConfig, grpc.WithDisableRetry())
 	if connErr != nil {
 		return fmt.Errorf("failed to create connection to signature verifier: %w", connErr)
 	}

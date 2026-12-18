@@ -37,7 +37,6 @@ import (
 	"github.com/Chaguar/committer/utils/test"
 	"github.com/Chaguar/committer/utils/testapp"
 	"github.com/Chaguar/committer/utils/testdb"
-	"github.com/Chaguar/committer/utils/testsig"
 )
 
 type (
@@ -519,8 +518,7 @@ func (c *CommitterRuntime) CreateNamespacesAndCommit(t *testing.T, namespaces ..
 	)
 }
 
-// MakeAndSendTransactionsToOrderer creates a block with given transactions, send it to the committer,
-// and verify the result.
+// MakeAndSendTransactionsToOrderer signs and submits transactions, then checks their statuses.
 func (c *CommitterRuntime) MakeAndSendTransactionsToOrderer(
 	t *testing.T, txsNs [][]*applicationpb.TxNamespace, expectedStatus []committerpb.Status,
 ) []string {
@@ -528,16 +526,7 @@ func (c *CommitterRuntime) MakeAndSendTransactionsToOrderer(
 	txs := make([]*servicepb.LoadGenTx, len(txsNs))
 
 	for i, namespaces := range txsNs {
-		tx := &applicationpb.Tx{
-			Namespaces: namespaces,
-		}
-		if expectedStatus != nil && expectedStatus[i] == committerpb.Status_ABORTED_SIGNATURE_INVALID {
-			tx.Endorsements = make([]*applicationpb.Endorsements, len(namespaces))
-			for nsIdx := range namespaces {
-				tx.Endorsements[nsIdx] = testsig.CreateEndorsementsForThresholdRule([]byte("dummy"))[0]
-			}
-		}
-		txs[i] = c.TxBuilder.MakeTx(tx)
+		txs[i] = c.TxBuilder.MakeTx(&applicationpb.Tx{Namespaces: namespaces})
 	}
 
 	return c.SendTransactionsToOrderer(t, txs, expectedStatus)

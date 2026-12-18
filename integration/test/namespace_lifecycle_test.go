@@ -159,13 +159,7 @@ func TestCreateUpdateNamespace(t *testing.T) {
 
 	for _, tt := range tests { //nolint:paralleltest // order is important.
 		t.Run(tt.name, func(t *testing.T) {
-			// MakeAndSendTransactionsToOrderer substitutes dummy endorsements for ABORTED_SIGNATURE_INVALID,
-			// so it wouldn't test whether the verifier rejects a genuine signature from ns1's old key.
-			txs := make([]*servicepb.LoadGenTx, len(tt.txs))
-			for i, namespaces := range tt.txs {
-				txs[i] = c.TxBuilder.MakeTx(&applicationpb.Tx{Namespaces: namespaces})
-			}
-			c.SendTransactionsToOrderer(t, txs, tt.expected)
+			c.MakeAndSendTransactionsToOrderer(t, tt.txs, tt.expected)
 		})
 	}
 

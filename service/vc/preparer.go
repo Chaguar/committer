@@ -142,66 +142,74 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 		}
 		logger.Debugf("New batch with %d in the preparer.", len(txBatch.Transactions))
 		start := time.Now()
-		prepTxs := &preparedTransactions{
-			nsToReads:              make(namespaceToReads),
-			readToTxIDs:            make(readToTransactions),
-			txIDToNsNonBlindWrites: make(transactionToWrites),
-			txIDToNsBlindWrites:    make(transactionToWrites),
-			txIDToNsNewWrites:      make(transactionToWrites),
-			invalidTxIDStatus:      make(map[TxID]committerpb.Status),
-			txIDToHeight:           make(transactionIDToHeight),
-		}
+		prepTxs := newPreparedTransactions()
+
+		// A snapshot split starts a new prepared batch. Keep the IDs we already
+		// sent until we finish this input batch, so later copies are skipped.
+		var forwardedIDs map[TxID]struct{}
 
 		for _, tx := range txBatch.Transactions {
-			if _, ok := prepTxs.txIDToHeight[TxID(tx.Ref.TxId)]; ok {
-				// It's possible to receive the same transaction multiple times within a batch
-				// if there's a connection issue between the coordinator and the vcservice.
-				// Although the coordinator does not send the same transaction more than once
-				// in a single batch, connection failures may cause the same transaction to
-				// appear in multiple batches. Because the vcservice's minBatchSize limit
-				// can merge these batches, the same transaction may appear multiple times
-				// within one batch.
-				// Hence, we detect such duplicate transactions and ignore them.
+			tID := TxID(tx.Ref.TxId)
+			if _, ok := prepTxs.txIDToHeight[tID]; ok {
+				// After a reconnect, VC can merge a retry with the original copy
+				// while building a batch to meet the minimum size.
 				continue
 			}
-			prepTxs.txIDToHeight[TxID(tx.Ref.TxId)] = servicepb.NewHeightFromTxRef(tx.Ref)
+			if _, ok := forwardedIDs[tID]; ok {
+				continue
+			}
+			prepTxs.txIDToHeight[tID] = servicepb.NewHeightFromTxRef(tx.Ref)
 			// If the preliminary invalid transaction status is set,
 			// the vcservice does not need to validate the transaction,
 			// but it will still commit the status only if the txID is not a duplicate.
 			if tx.PrelimInvalidTxStatus != nil {
 				logger.Debugf("Transaction %s marked as preliminarily invalid with status: %v",
 					tx.Ref.TxId, tx.PrelimInvalidTxStatus)
-				prepTxs.invalidTxIDStatus[TxID(tx.Ref.TxId)] = *tx.PrelimInvalidTxStatus
+				prepTxs.invalidTxIDStatus[tID] = *tx.PrelimInvalidTxStatus
 				continue
 			}
 
 			for _, nsOperations := range tx.Namespaces {
-				tID := TxID(tx.Ref.TxId)
 				logger.Debugf("Preparing namespace %s in TX with ID %s ", nsOperations.NsId, tx.Ref.TxId)
 
-				// _snapshot record TX carries no application reads/writes and takes no _meta
-				// namespace-version dependency. We synthesize one new _snapshot record so
-				// namespace reaches committer: key = tx_id, value = SnapshotState{TxRef}.
-				// Only TxRef is set here; committer/hash worker fills lifecycle status and
-				// snapshot database details. Nil version makes this a new key, and MVCC on
-				// tx_id gives idempotency for duplicate snapshot requests.
+				// A snapshot is a marker with no application reads or writes. It
+				// does not need a namespace-version check. Sidecar already rejects
+				// snapshots that share a transaction with another namespace.
 				if nsOperations.NsId == committerpb.SnapshotNamespaceID {
-					// proto.Marshal cannot fail here: SnapshotState{TxRef} is a small, acyclic
-					// message. We return the error only for completeness. proto.Marshal is
-					// deterministic, so any failure would occur identically on every committer
-					// and halt them uniformly (via errgroup); there is no risk of one replica
-					// dropping the _snapshot write while others keep it.
-					state, marshalErr := proto.Marshal(&committerpb.SnapshotState{TxRef: tx.Ref})
-					if marshalErr != nil {
-						return errors.Wrapf(marshalErr, "failed to marshal snapshot state for TX %s", tx.Ref.TxId)
+					if len(tx.Namespaces) != 1 {
+						return errors.Newf("[BUG] snapshot TX [%s] has more than one namespace", tID)
 					}
-					prepTxs.addReadWrites(tID, &applicationpb.TxNamespace{
-						NsId: committerpb.SnapshotNamespaceID,
-						ReadWrites: []*applicationpb.ReadWrite{{
-							Key:   []byte(tx.Ref.TxId),
-							Value: state,
-						}},
-					})
+					delete(prepTxs.txIDToHeight, tID)
+
+					// After a stream disconnect, this VC can still hold a transaction that another VC
+					// has committed. Sidecar sees that result and sends a snapshot, even though the
+					// old copy is still here. Admission and clone creation skip mixed batches,
+					// and the database retry runs too late to fix that. Send the snapshot alone.
+					if forwardedIDs == nil {
+						forwardedIDs = make(map[TxID]struct{})
+					}
+					if len(prepTxs.txIDToHeight) != 0 {
+						for id := range prepTxs.txIDToHeight {
+							forwardedIDs[id] = struct{}{}
+						}
+						if err := p.forwardPreparedBatch(outgoingPreparedTransactions, prepTxs, start); err != nil {
+							return err
+						}
+						prepTxs = newPreparedTransactions()
+						start = time.Now()
+					}
+					if err := prepTxs.addSnapshotWrite(tx.Ref); err != nil {
+						return err
+					}
+					if err := p.forwardPreparedBatch(outgoingPreparedTransactions, prepTxs, start); err != nil {
+						return err
+					}
+					forwardedIDs[tID] = struct{}{}
+					prepTxs = newPreparedTransactions()
+					start = time.Now()
+					// Skip the rest of the snapshot's only namespace. The next
+					// transaction still gets prepared, without a stray _meta read
+					// for this snapshot in its batch.
 					continue
 				}
 
@@ -239,29 +247,73 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 			}
 		}
 
-		for ns, read := range prepTxs.nsToReads {
-			if len(read.keys) == 0 {
-				delete(prepTxs.nsToReads, ns)
+		if len(prepTxs.txIDToHeight) != 0 {
+			if err := p.forwardPreparedBatch(outgoingPreparedTransactions, prepTxs, start); err != nil {
+				return err
 			}
 		}
-
-		for _, lst := range []transactionToWrites{
-			prepTxs.txIDToNsNonBlindWrites, prepTxs.txIDToNsBlindWrites, prepTxs.txIDToNsNewWrites,
-		} {
-			lst.clearEmpty()
-		}
-
-		var err error
-		prepTxs.checkpoint, err = checkpointWriteInBatch(prepTxs)
-		if err != nil {
-			return fmt.Errorf("failed to prepare checkpoint: %w", err)
-		}
-
-		promutil.Observe(p.metrics.preparerTxBatchLatencySeconds, time.Since(start))
-		outgoingPreparedTransactions.Write(prepTxs)
-
-		logger.Debug("Transaction preparing finished.")
 	}
+}
+
+func (p *transactionPreparer) forwardPreparedBatch(
+	outgoing channel.Writer[*preparedTransactions], prepTxs *preparedTransactions, start time.Time,
+) error {
+	for ns, read := range prepTxs.nsToReads {
+		if len(read.keys) == 0 {
+			delete(prepTxs.nsToReads, ns)
+		}
+	}
+
+	for _, lst := range []transactionToWrites{
+		prepTxs.txIDToNsNonBlindWrites, prepTxs.txIDToNsBlindWrites, prepTxs.txIDToNsNewWrites,
+	} {
+		lst.clearEmpty()
+	}
+
+	var err error
+	prepTxs.checkpoint, err = checkpointWriteInBatch(prepTxs)
+	if err != nil {
+		return fmt.Errorf("failed to prepare checkpoint: %w", err)
+	}
+
+	promutil.Observe(p.metrics.preparerTxBatchLatencySeconds, time.Since(start))
+	outgoing.Write(prepTxs)
+	logger.Debug("Transaction preparing finished.")
+	return nil
+}
+
+func newPreparedTransactions() *preparedTransactions {
+	return &preparedTransactions{
+		nsToReads:              make(namespaceToReads),
+		readToTxIDs:            make(readToTransactions),
+		txIDToNsNonBlindWrites: make(transactionToWrites),
+		txIDToNsBlindWrites:    make(transactionToWrites),
+		txIDToNsNewWrites:      make(transactionToWrites),
+		invalidTxIDStatus:      make(map[TxID]committerpb.Status),
+		txIDToHeight:           make(transactionIDToHeight),
+	}
+}
+
+func (p *preparedTransactions) addSnapshotWrite(ref *committerpb.TxRef) error {
+	// The marker has no writes, so create a new _snapshot row keyed by
+	// transaction ID. Store only TxRef here; the committer adds the clone
+	// name and sets the status to PENDING.
+	state, err := proto.Marshal(&committerpb.SnapshotState{TxRef: ref})
+	if err != nil {
+		// Stop preparation rather than send a snapshot without its record.
+		return errors.Wrapf(err, "failed to marshal snapshot state for TX %s", ref.TxId)
+	}
+
+	tID := TxID(ref.TxId)
+	p.txIDToHeight[tID] = servicepb.NewHeightFromTxRef(ref)
+	p.addReadWrites(tID, &applicationpb.TxNamespace{
+		NsId: committerpb.SnapshotNamespaceID,
+		ReadWrites: []*applicationpb.ReadWrite{{
+			Key:   []byte(ref.TxId),
+			Value: state,
+		}},
+	})
+	return nil
 }
 
 // addReadsOnly adds reads-only to the prepared transactions.

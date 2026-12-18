@@ -49,7 +49,7 @@ WHERE db_name = $1`
 func (db *database) rejectSnapshotIfPriorNotCheckpointed(
 	ctx context.Context, vTx *validatedTransactions,
 ) error {
-	// A snapshot TX is submitted standalone (one transaction, one new-write entry).
+	// The preparer sends each snapshot request in its own batch, with one new-write entry.
 	if len(vTx.newWrites) != 1 {
 		return nil
 	}
@@ -107,11 +107,10 @@ func (db *database) isLatestSnapshotOpen(ctx context.Context) (bool, error) {
 // with the snapshot txID by the normal db.commit path, giving the invariant
 // txID committed <=> snapshot database exists <=> PENDING record.
 //
-// The sidecar drains before and after a snapshot TX, so it is submitted
-// standalone: its batch holds exactly one transaction (one new-write entry) and
-// the preparer adds exactly one _snapshot record (key = tx_id) for it. We short-
-// circuit unless newWrites has exactly one entry and act on that single record
-// rather than scanning every write.
+// Sidecar drains before and after submitting a snapshot request. A VC can still
+// hold a replay of an earlier transaction, so the preparer sends the request in
+// its own batch with one new _snapshot record (key = tx_id). That lets us skip
+// batches with more than one new-write entry without scanning every write.
 //
 // The incoming record value carries only TxRef with status UNSPECIFIED (the
 // preparer sets no status). This function is called exactly once per batch,
@@ -122,9 +121,6 @@ func (db *database) isLatestSnapshotOpen(ctx context.Context) (bool, error) {
 // this returns an error, batch is not committed, txID stays uncommitted, and the
 // coordinator retries the snapshot; this path does not self-recover.
 func (db *database) createSnapshotIfPresent(ctx context.Context, newWrites transactionToWrites) error {
-	// A snapshot TX is submitted standalone: the sidecar drains before and after it,
-	// so its batch contains exactly one transaction and hence one new-write entry.
-	// Any other count means there is no _snapshot record to act on.
 	if len(newWrites) != 1 {
 		return nil
 	}
@@ -144,9 +140,8 @@ func (db *database) createSnapshotIfPresent(ctx context.Context, newWrites trans
 	return nil
 }
 
-// snapshotWriteInBatch returns the single snapshot-request write in newWrites, if any. A
-// snapshot request is submitted standalone, so at most one transaction in the batch
-// carries one, and the preparer adds exactly one key/value pair (key = tx_id) for it.
+// snapshotWriteInBatch returns the snapshot-request write in newWrites, if any.
+// The preparer sends each snapshot request on its own with one key/value pair.
 func snapshotWriteInBatch(newWrites transactionToWrites) (*namespaceWrites, bool) {
 	for _, nsWrites := range newWrites {
 		w := nsWrites[committerpb.SnapshotNamespaceID]

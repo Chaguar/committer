@@ -760,7 +760,7 @@ func TestConstructStatuses(t *testing.T) {
 		committerpb.NewTxStatus(committerpb.Status_COMMITTED, "tx1", 1, 1),
 		committerpb.NewTxStatus(committerpb.Status_ABORTED_SIGNATURE_INVALID, "tx2", 1, 3),
 		committerpb.NewTxStatus(committerpb.Status_MALFORMED_BLIND_WRITES_NOT_ALLOWED, "tx3", 2, 3),
-		committerpb.NewTxStatus(committerpb.Status_COMMITTED, "tx4", 1, 6),
+		committerpb.NewTxStatus(committerpb.Status_COMMITTED, "tx4", 1, 4),
 	}
 	expectedHeight := []*committerpb.TxRef{
 		committerpb.NewTxRef("tx1", 1, 1),
@@ -776,7 +776,7 @@ func TestConstructStatuses(t *testing.T) {
 		committerpb.Status_ABORTED_SIGNATURE_INVALID,
 		committerpb.Status_COMMITTED,
 		committerpb.Status_REJECTED_DUPLICATE_TX_ID,
-		committerpb.Status_COMMITTED,
+		committerpb.Status_REJECTED_DUPLICATE_TX_ID,
 	}
 	actualFinalStatuses := make([]committerpb.Status, 7)
 	for _, skippedIdx := range []int{0, 2, 4} {
@@ -784,6 +784,15 @@ func TestConstructStatuses(t *testing.T) {
 	}
 	require.NoError(t, fillStatuses(actualFinalStatuses, servicepb.NewTxResults(statuses), expectedHeight))
 	require.Equal(t, expectedFinalStatuses, actualFinalStatuses)
+}
+
+func TestConstructStatusesFailsWithoutRequiredStatus(t *testing.T) {
+	t.Parallel()
+	finalStatuses := make([]committerpb.Status, 1)
+	expectedHeight := []*committerpb.TxRef{committerpb.NewTxRef("missing-tx", 1, 0)}
+
+	require.ErrorContains(t, fillStatuses(finalStatuses, nil, expectedHeight), "missing-tx")
+	require.Equal(t, []committerpb.Status{committerpb.Status_STATUS_UNSPECIFIED}, finalStatuses)
 }
 
 func checkNextBlockNumberToCommit(

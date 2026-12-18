@@ -9,6 +9,7 @@ package vc
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func TestVCStreamReconnectUnderBackpressure(t *testing.T) {
 
 	// Step 1: Hold the old stream's first result and fill the pipeline.
 	t.Log("Step 1: Saturate the VC pipeline")
-	cancelOld, oldDone := startBackpressuredStream(t, vc, batches)
+	cancelOld := startBackpressuredStream(t, vc, batches)
 	test.EventuallyIntMetric(t, batchCount, vc.metrics.transactionReceivedTotal, 10*time.Second, 10*time.Millisecond,
 		"the old receiver must read the batch that cannot fit")
 	require.Len(t, q.receivedTxBatch, cap(q.receivedTxBatch))
@@ -70,11 +71,10 @@ func TestVCStreamReconnectUnderBackpressure(t *testing.T) {
 	// Step 2: Check that cancellation releases the slot without making space in the input queue.
 	t.Log("Step 2: Cancel the old stream without draining the queue")
 	cancelOld()
-	select {
-	case <-oldDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("old VC handler did not exit while the input queue was full")
-	}
+	require.Eventually(t, func() bool {
+		return !vc.isStreamActive.Load()
+	}, 3*time.Second, 10*time.Millisecond,
+		"old VC handler did not release the stream slot while the input queue was full")
 	require.Len(t, q.receivedTxBatch, cap(q.receivedTxBatch))
 
 	// Step 3: Check all queued results before replay can hide any loss.
@@ -112,9 +112,9 @@ func TestVCStreamReconnectUnderBackpressure(t *testing.T) {
 	}
 }
 
-func startBackpressuredStream(t *testing.T, vc *ValidatorCommitterService, batches []*servicepb.VcBatch) (
-	context.CancelFunc, <-chan struct{},
-) {
+func startBackpressuredStream(
+	t *testing.T, vc *ValidatorCommitterService, batches []*servicepb.VcBatch,
+) context.CancelFunc {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -123,32 +123,22 @@ func startBackpressuredStream(t *testing.T, vc *ValidatorCommitterService, batch
 		stream.incoming <- batch
 	}
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	var wg sync.WaitGroup
+	wg.Go(func() {
 		_ = vc.StartValidateAndCommitStream(stream)
-	}()
+	})
 
 	t.Cleanup(func() {
 		cancel()
-		select {
-		case <-done:
-			return
-		default:
-		}
-		// Ensure the old implementation can unwind after the regression assertion fails.
+		// Free one slot so a regressed raw send can finish after Step 2 fails.
 		select {
 		case <-vc.queues.receivedTxBatch:
 		default:
 		}
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Error("old VC handler did not exit during cleanup")
-		}
+		wg.Wait()
 	})
 
-	return cancel, done
+	return cancel
 }
 
 // backpressuredStream blocks status sends until cancellation, then returns the context error.

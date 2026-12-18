@@ -717,17 +717,22 @@ func TestPrepareIsolatesSnapshotRequests(t *testing.T) {
 		Namespaces: []*applicationpb.TxNamespace{{NsId: committerpb.SnapshotNamespaceID}},
 	}
 	last := newSingleWriteTx("last", "ledger", 3)
+	trailingSnapshot := &servicepb.VcTx{
+		Ref:        committerpb.NewTxRef("trailing-snapshot", 4, 0),
+		Namespaces: []*applicationpb.TxNamespace{{NsId: committerpb.SnapshotNamespaceID}},
+	}
 
-	input := make(chan *servicepb.VcBatch, 1)
-	output := make(chan *preparedTransactions, 4)
+	input := make(chan *servicepb.VcBatch, 2)
+	output := make(chan *preparedTransactions, 8)
 	metrics := newVCServiceMetrics(&queues{toPrepareTxs: input, preparedTxs: output})
 	p := newPreparer(input, output, metrics)
 	input <- &servicepb.VcBatch{Transactions: []*servicepb.VcTx{first, snapshot, snapshot, first, last}}
+	input <- &servicepb.VcBatch{Transactions: []*servicepb.VcTx{trailingSnapshot}}
 	close(input)
 
 	require.NoError(t, p.prepare(t.Context()))
-	require.Len(t, output, 3)
-	for _, tx := range []*servicepb.VcTx{first, snapshot, last} {
+	require.Len(t, output, 4)
+	for _, tx := range []*servicepb.VcTx{first, snapshot, last, trailingSnapshot} {
 		prepared := <-output
 		id := TxID(tx.Ref.TxId)
 		require.Len(t, prepared.txIDToHeight, 1)

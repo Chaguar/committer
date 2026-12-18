@@ -207,8 +207,9 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 					forwardedIDs[tID] = struct{}{}
 					prepTxs = newPreparedTransactions()
 					start = time.Now()
-					// Skip the _meta read below. It would put a read for this
-					// snapshot into the next batch, where the snapshot is absent.
+					// Skip the rest of the snapshot's only namespace. The next
+					// transaction still gets prepared, without a stray _meta read
+					// for this snapshot in its batch.
 					continue
 				}
 

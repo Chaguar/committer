@@ -299,6 +299,7 @@ func (p *preparedTransactions) addSnapshotWrite(ref *committerpb.TxRef) error {
 	// name and sets the status to PENDING.
 	state, err := proto.Marshal(&committerpb.SnapshotState{TxRef: ref})
 	if err != nil {
+		// Stop preparation rather than send a snapshot without its record.
 		return errors.Wrapf(err, "failed to marshal snapshot state for TX %s", ref.TxId)
 	}
 

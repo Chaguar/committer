@@ -733,6 +733,11 @@ func TestPrepareIsolatesSnapshotRequests(t *testing.T) {
 		require.Len(t, prepared.txIDToHeight, 1)
 		require.Equal(t, servicepb.NewHeightFromTxRef(tx.Ref), prepared.txIDToHeight[id])
 		require.Contains(t, prepared.txIDToNsNewWrites[id], tx.Namespaces[0].NsId)
+		for _, ids := range prepared.readToTxIDs {
+			for _, readOwner := range ids {
+				require.Contains(t, prepared.txIDToHeight, readOwner)
+			}
+		}
 	}
 }
 

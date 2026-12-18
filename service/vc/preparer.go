@@ -144,14 +144,15 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 		start := time.Now()
 		prepTxs := newPreparedTransactions()
 
-		// A reconnect can put two copies of a transaction in one input batch.
-		// A snapshot split resets the current batch's ID map. Remember the IDs
-		// we already sent so we don't send another copy.
+		// A snapshot split starts a new prepared batch. Keep the IDs we already
+		// sent until we finish this input batch, so later copies are skipped.
 		var forwardedIDs map[TxID]struct{}
 
 		for _, tx := range txBatch.Transactions {
 			tID := TxID(tx.Ref.TxId)
 			if _, ok := prepTxs.txIDToHeight[tID]; ok {
+				// After a reconnect, VC can merge a retry with the original copy
+				// while building a batch to meet the minimum size.
 				continue
 			}
 			if _, ok := forwardedIDs[tID]; ok {
@@ -171,6 +172,9 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 			for _, nsOperations := range tx.Namespaces {
 				logger.Debugf("Preparing namespace %s in TX with ID %s ", nsOperations.NsId, tx.Ref.TxId)
 
+				// A snapshot is a marker with no application reads or writes. It
+				// does not need a namespace-version check. Sidecar already rejects
+				// snapshots that share a transaction with another namespace.
 				if nsOperations.NsId == committerpb.SnapshotNamespaceID {
 					if len(tx.Namespaces) != 1 {
 						return errors.Newf("[BUG] snapshot TX [%s] has more than one namespace", tID)
@@ -203,7 +207,9 @@ func (p *transactionPreparer) prepare(ctx context.Context) error { //nolint:goco
 					forwardedIDs[tID] = struct{}{}
 					prepTxs = newPreparedTransactions()
 					start = time.Now()
-					break
+					// Skip the _meta read below. It would put a read for this
+					// snapshot into the next batch, where the snapshot is absent.
+					continue
 				}
 
 				prepTxs.addReadsOnly(tID, nsOperations)
@@ -288,7 +294,9 @@ func newPreparedTransactions() *preparedTransactions {
 }
 
 func (p *preparedTransactions) addSnapshotWrite(ref *committerpb.TxRef) error {
-	// Snapshot requests are marker-only. The committer fills in the clone and lifecycle status.
+	// The marker has no writes, so create a new _snapshot row keyed by
+	// transaction ID. Store only TxRef here; the committer adds the clone
+	// name and sets the status to PENDING.
 	state, err := proto.Marshal(&committerpb.SnapshotState{TxRef: ref})
 	if err != nil {
 		return errors.Wrapf(err, "failed to marshal snapshot state for TX %s", ref.TxId)

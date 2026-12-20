@@ -269,7 +269,7 @@ func TestAuthAuthenticateIdentityCases(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	// withCertHash signs a fresh nonce with a certificate hash by desire.
+	// withCertHash signs a fresh nonce with the given certificate hash.
 	withCertHash := func(certHash []byte) *common.Envelope {
 		resp, err := env.Client.IssueNonce(t.Context(), &emptypb.Empty{})
 		require.NoError(t, err)

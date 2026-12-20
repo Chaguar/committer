@@ -41,8 +41,6 @@ const (
 	insertTxStatusSQLStmt = "SELECT * FROM insert_tx_status($1::BYTEA[], $2::INTEGER[], $3::BYTEA[]);"
 	// queryPoliciesSQLStmt queries meta-namespace policies.
 	queryPoliciesSQLStmt = "SELECT key, value from ns_" + committerpb.MetaNamespaceID + ";"
-	// queryConfigSQLStmt queries the config-namespace policy.
-	queryConfigSQLStmt = "SELECT key, value from ns_" + committerpb.ConfigNamespaceID + ";"
 
 	setMetadataPrepSQLStmt      = "UPDATE metadata SET value = $2 WHERE key = $1;"
 	getMetadataPrepSQLStmt      = "SELECT value FROM metadata WHERE key = $1;"
@@ -561,14 +559,11 @@ func (d *database) readNamespacePolicies(ctx context.Context) (*applicationpb.Na
 }
 
 func (d *database) readConfigTX(ctx context.Context) (*applicationpb.ConfigTransaction, error) {
-	_, values, err := retryQueryAndReadTwoItems[[]byte, []byte](ctx, d, queryConfigSQLStmt)
+	configTX, err := retry.ExecuteWithResult(ctx, d.retryProfile, func() (*applicationpb.ConfigTransaction, error) {
+		return statedb.ReadConfigTransaction(ctx, d.pool)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the config transaction from table [%s]: %w",
-			statedb.TableName(committerpb.ConfigNamespaceID), err)
-	}
-	configTX := &applicationpb.ConfigTransaction{}
-	for _, v := range values {
-		configTX.Envelope = v
+		return nil, fmt.Errorf("failed to read the config transaction: %w", err)
 	}
 	return configTX, nil
 }

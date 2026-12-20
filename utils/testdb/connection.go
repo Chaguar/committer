@@ -63,6 +63,21 @@ func NewConnection(dbType string, endpoints ...*connection.Endpoint) *Connection
 	}
 }
 
+// StateDBConfig returns the state-database config for this test connection.
+func (c *Connection) StateDBConfig() *statedb.Config {
+	return &statedb.Config{
+		Endpoints:      c.Endpoints,
+		Username:       c.User,
+		Password:       statedb.Secret(c.Password),
+		Database:       c.Database,
+		MaxConnections: 10,
+		MinConnections: 1,
+		LoadBalance:    c.LoadBalance,
+		TLS:            c.TLS,
+		Retry:          DefaultRetry,
+	}
+}
+
 // dataSourceName returns the dataSourceName to be used by the database/sql package.
 func (c *Connection) dataSourceName() (string, error) {
 	return statedb.DataSourceName(statedb.DataSourceNameParams{

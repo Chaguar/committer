@@ -207,12 +207,13 @@ func (s *Service) AuthenticateIdentity(
 
 	// Redeem before verifying the signature: redeeming first stops a replayer from making
 	// the service repeat the expensive signature check.
-	if err = s.db.consumeNonce(ctx, parsed.nonce, now); err != nil {
-		if !errors.Is(err, errNonceNotFound) {
-			logger.Errorf("Failed to redeem nonce: %+v", err)
-			return nil, grpcerror.WrapInternalError(errors.New("failed to redeem the nonce"))
-		}
+	err = s.db.consumeNonce(ctx, parsed.nonce, now)
+	switch {
+	case errors.Is(err, errNonceNotFound):
 		return nil, grpcerror.WrapUnauthenticated(fmt.Errorf("authentication failed: %w", err))
+	case err != nil:
+		logger.Errorf("Failed to redeem nonce: %+v", err)
+		return nil, grpcerror.WrapInternalError(errors.New("failed to redeem the nonce"))
 	}
 
 	certHash := util.ExtractCertificateHashFromContext(ctx)
@@ -384,16 +385,15 @@ func parseSignedEnvelope(env *common.Envelope) (*parsedEnvelope, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to unmarshal signature header")
 	}
-	// if protoutil.EnvelopeAsSignedData didn't fail, the signedData is a slice of length 1.
-	signedData, err := protoutil.EnvelopeAsSignedData(env)
+	creator, err := protoutil.UnmarshalIdentity(shdr.GetCreator())
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to extract signed data from envelope")
+		return nil, errors.Wrap(err, "failed to unmarshal the creator identity")
 	}
 	return &parsedEnvelope{
 		chdr:        chdr,
 		payloadData: payload.Data,
 		nonce:       shdr.GetNonce(),
-		signedData:  signedData[0],
+		signedData:  &protoutil.SignedData{Data: env.Payload, Identity: creator, Signature: env.Signature},
 	}, nil
 }
 

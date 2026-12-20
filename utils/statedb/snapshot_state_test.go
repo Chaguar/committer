@@ -378,18 +378,7 @@ type snapshotStateTestEnv struct {
 
 func newSnapshotStateTestEnv(t *testing.T) *snapshotStateTestEnv {
 	t.Helper()
-	conn := testdb.PrepareTestEnv(t)
-	config := &statedb.Config{
-		Endpoints:      conn.Endpoints,
-		Username:       conn.User,
-		Password:       statedb.Secret(conn.Password),
-		Database:       conn.Database,
-		MaxConnections: 10,
-		MinConnections: 1,
-		LoadBalance:    conn.LoadBalance,
-		TLS:            conn.TLS,
-		Retry:          testdb.DefaultRetry,
-	}
+	config := testdb.PrepareTestEnv(t).StateDBConfig()
 	require.NoError(t, statedb.SetupSystemTablesAndNamespaces(t.Context(), config))
 
 	pool, err := statedb.NewPool(t.Context(), config)

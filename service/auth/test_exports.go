@@ -158,17 +158,7 @@ func (e *TestEnv) IssueToken(t *testing.T) string {
 // prepareTestDatabase provisions a test database with the system tables, which include the auth tables.
 func prepareTestDatabase(t *testing.T) *statedb.Config {
 	t.Helper()
-	cs := testdb.PrepareTestEnv(t)
-	dbConf := &statedb.Config{
-		Endpoints:      cs.Endpoints,
-		Username:       cs.User,
-		Password:       statedb.Secret(cs.Password),
-		Database:       cs.Database,
-		MaxConnections: 10,
-		MinConnections: 1,
-		TLS:            cs.TLS,
-		Retry:          testdb.DefaultRetry,
-	}
+	dbConf := testdb.PrepareTestEnv(t).StateDBConfig()
 	require.NoError(t, statedb.SetupSystemTablesAndNamespaces(t.Context(), dbConf))
 	return dbConf
 }

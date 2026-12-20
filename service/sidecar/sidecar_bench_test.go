@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthgrpc "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -30,36 +32,47 @@ import (
 	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/connection"
 	"github.com/Chaguar/committer/utils/serve"
+	"github.com/Chaguar/committer/utils/signature"
 	"github.com/Chaguar/committer/utils/test"
 )
 
 // BenchmarkSidecarEndToEnd measures the whole sidecar on one machine: delivery with signature
 // verification, mapping, a real gRPC stream to the coordinator, status collection and the ledger
 // append. Only the orderer and the coordinator are stubbed. b.N counts transactions, all of which
-// are built before the timer starts and held in memory for the run, about 700 bytes each.
+// are built before the timer starts and held in memory for the run. MB/s is the rate of block bytes
+// the ledger appends.
 func BenchmarkSidecarEndToEnd(b *testing.B) {
 	flogging.ActivateSpec("fatal")
-	// The ledger knobs show what the append path costs: sync-interval=1 is the default (fsync every
-	// block), 100 is a deployment tuned for throughput; the TX ID index adds an entry per transaction.
-	for _, blockSize := range []int{100, 500, 1_000, 5_000, 10_000} {
-		for _, syncInterval := range []uint64{1, 100} {
-			for _, txIDIndex := range []bool{false, true} {
-				name := fmt.Sprintf("blockSize=%d/sync-interval=%d/tx-id-index=%v", blockSize, syncInterval, txIDIndex)
-				b.Run(name, func(b *testing.B) {
-					benchmarkSidecarEndToEnd(b, blockSize, LedgerConfig{
-						Path:             b.TempDir(),
-						SyncInterval:     syncInterval,
-						DisableTxIDIndex: !txIDIndex,
+	// The scheme sets the endorsement's size, so how many bytes each block has to decode, relay and
+	// append. The ledger knobs show what the append path costs: sync-interval=1 is the default (fsync
+	// every block), 100 is a deployment tuned for throughput; the TX ID index adds an entry per
+	// transaction.
+	for _, scheme := range signature.AllRealSchemes {
+		for _, blockSize := range []int{100, 500, 1_000, 5_000, 10_000} {
+			for _, syncInterval := range []uint64{1, 100} {
+				for _, txIDIndex := range []bool{false, true} {
+					name := fmt.Sprintf("%s/blockSize=%d/sync-interval=%d/tx-id-index=%v",
+						scheme, blockSize, syncInterval, txIDIndex)
+					b.Run(name, func(b *testing.B) {
+						benchmarkSidecarEndToEnd(b, blockSize, scheme, LedgerConfig{
+							Path:             b.TempDir(),
+							SyncInterval:     syncInterval,
+							DisableTxIDIndex: !txIDIndex,
+						})
 					})
-				})
+				}
 			}
 		}
 	}
 }
 
-func benchmarkSidecarEndToEnd(b *testing.B, blockSize int, ledger LedgerConfig) {
+func benchmarkSidecarEndToEnd(b *testing.B, blockSize int, scheme signature.Scheme, ledger LedgerConfig) {
 	b.Helper()
-	blocks := generateBenchBlocks(b, b.N, blockSize)
+	blocks := generateBenchBlocks(b, b.N, blockSize, scheme)
+	blockBytes := 0
+	for _, blk := range blocks {
+		blockBytes += proto.Size(blk)
+	}
 
 	coordinator := test.ServeManyForTest(b.Context(), b, test.StartServerParameters{NumService: 1},
 		&benchCoordinator{healthcheck: serve.DefaultHealthCheckService()})
@@ -110,7 +123,8 @@ func benchmarkSidecarEndToEnd(b *testing.B, blockSize int, ledger LedgerConfig) 
 	}()
 	awaitLedgerHeight(b, sidecar, done, uint64(len(blocks))+1)
 	b.StopTimer()
-	test.ReportTxPerSecond(b)
+	test.ReportTxPerSecond(b, b.N)
+	b.ReportMetric(float64(blockBytes)/1e6/b.Elapsed().Seconds(), "MB/s")
 }
 
 // benchCoordinator echoes COMMITTED for every TX, one status batch per batch received.
@@ -174,31 +188,23 @@ func (*benchCoordinator) SetLastCommittedBlockNumber(
 }
 
 // generateBenchBlocks builds txCount transactions on every core and groups them into blocks of at
-// most blockSize. The generators are stopped before it returns, so they don't compete with the
-// sidecar for CPU while the timer runs.
-func generateBenchBlocks(b *testing.B, txCount, blockSize int) []*common.Block {
+// most blockSize.
+//
+// The scheme must be a real one. With signature.NoScheme each transaction carries a nil endorsement
+// per namespace, and mapping rejects those with MALFORMED_MISSING_SIGNATURE before it validates a
+// single key or builds a TxWithRef, so a benchmark would measure the rejection path only. The sidecar
+// only checks that each namespace carries a non-empty endorsement and leaves verifying it to the
+// signature verifier, so the scheme changes the sidecar's cost only through the endorsement's size.
+func generateBenchBlocks(b *testing.B, txCount, blockSize int, scheme signature.Scheme) []*common.Block {
 	b.Helper()
-	profile := benchTxProfile()
-	profile.Workers = uint32(runtime.NumCPU()) //nolint:gosec // int -> uint32.
-	stream, err := workload.NewTxStream(profile, &workload.StreamOptions{BuffersSize: 10, GenBatch: 1024},
-		workload.NewTxCounter(profile.Transaction))
-	require.NoError(b, err)
-	ctx, cancel := context.WithCancel(b.Context())
-	defer cancel()
-	streamDone := test.RunServiceForTest(ctx, b, stream.Run, nil)
-	generator := stream.MakeGenerator()
-
+	require.NotEqual(b, signature.NoScheme, scheme)
+	profile := workload.DefaultProfileWithScheme(uint32(runtime.NumCPU()), scheme) //nolint:gosec // int -> uint32.
+	txs := workload.GenerateTransactions(b, profile, txCount)
 	blocks := make([]*common.Block, 0, (txCount+blockSize-1)/blockSize)
-	for remaining := txCount; remaining > 0; {
-		n := uint64(min(blockSize, remaining)) //nolint:gosec // int -> uint64.
-		txs := generator.Consume(ctx, workload.ConsumeParameters{RequestedItems: n, MinItems: n})
-		require.NotEmpty(b, txs)
+	for chunk := range slices.Chunk(txs, blockSize) {
 		// The orderer prepares the block in place, numbering it and reusing this data hash.
-		blocks = append(blocks, workload.MapToOrdererBlock(0, txs))
-		remaining -= len(txs)
+		blocks = append(blocks, workload.MapToOrdererBlock(0, chunk))
 	}
-	cancel()
-	streamDone.WaitForReady(b.Context())
 	return blocks
 }
 

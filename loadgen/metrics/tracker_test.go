@@ -91,7 +91,7 @@ func BenchmarkLatencyTrackerPortion(b *testing.B) {
 				sampler(txID)
 			}
 			b.StopTimer()
-			test.ReportTxPerSecond(b)
+			test.ReportTxPerSecond(b, b.N)
 		})
 	}
 }

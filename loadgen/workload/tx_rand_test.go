@@ -306,8 +306,7 @@ func BenchmarkTxGeneration(b *testing.B) {
 			benchTx = g.buildAndSignBatch(1)[0]
 		}
 	}
-	b.Run("no-sign", func(b *testing.B) { run(b, signature.NoScheme) })
-	b.Run("ecdsa", func(b *testing.B) { run(b, signature.Ecdsa) })
-	b.Run("eddsa", func(b *testing.B) { run(b, signature.Eddsa) })
-	b.Run("bls", func(b *testing.B) { run(b, signature.Bls) })
+	for _, scheme := range signature.AllSchemes {
+		b.Run(scheme, func(b *testing.B) { run(b, scheme) })
+	}
 }

@@ -19,13 +19,13 @@ import (
 
 // MakePolicy generates a policy item from a namespace policy.
 func MakePolicy(
-	t *testing.T,
+	tb testing.TB,
 	ns string,
 	nsPolicy *applicationpb.NamespacePolicy,
 ) *applicationpb.PolicyItem {
-	t.Helper()
+	tb.Helper()
 	nsPolicyBytes, err := proto.Marshal(nsPolicy)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return &applicationpb.PolicyItem{
 		Namespace: ns,
 		Policy:    nsPolicyBytes,

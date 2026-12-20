@@ -17,7 +17,11 @@ import (
 	"github.com/Chaguar/common/api/applicationpb"
 	commontypes "github.com/Chaguar/common/api/types"
 	"github.com/Chaguar/common/utils/testcrypto"
+	"github.com/hyperledger/fabric-lib-go/common/flogging"
+	"github.com/hyperledger/fabric-protos-go-apiv2/common"
+	ab "github.com/hyperledger/fabric-protos-go-apiv2/orderer"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/Chaguar/committer/api/servicepb"
 	"github.com/Chaguar/committer/loadgen/workload"
@@ -26,6 +30,7 @@ import (
 	"github.com/Chaguar/committer/utils/ordererdial"
 	"github.com/Chaguar/committer/utils/serialization"
 	"github.com/Chaguar/committer/utils/serve"
+	"github.com/Chaguar/committer/utils/signature"
 	"github.com/Chaguar/committer/utils/test"
 )
 
@@ -44,7 +49,81 @@ type (
 		unavailable   int
 		unimplemented int
 	}
+
+	// discardRouter acknowledges every envelope it receives and keeps none of them.
+	discardRouter struct {
+		ab.UnimplementedAtomicBroadcastServer
+	}
 )
+
+var broadcastSuccess = ab.BroadcastResponse{Status: common.Status_SUCCESS}
+
+// BenchmarkBroadcastPath measures the rate the orderer adapter can offer to routers that acknowledge and
+// discard every envelope: generation, the envelope mapping and the gRPC sends. The shape is the end-to-end
+// arm's: BFT, so every envelope goes to each of four parties, over 16 streams, without TLS. The routers run
+// in the benchmark's process and share its CPU, so the rate is a lower bound on what the load generator
+// alone can offer.
+func BenchmarkBroadcastPath(b *testing.B) {
+	flogging.ActivateSpec("fatal")
+	const parties, streams uint32 = 4, 16
+	for _, scheme := range signature.AllSchemes {
+		b.Run(scheme, func(b *testing.B) {
+			// One discarding router per party, and a client config that reaches them.
+			noTLS := connection.TLSConfig{Mode: connection.NoneTLSMode}
+			serverConfigs := make([]*serve.Config, parties)
+			endpoints := make([]*commontypes.OrdererEndpoint, parties)
+			for id := range parties {
+				serverConfigs[id] = test.NewPreAllocatedLocalHostServerConfig(b, noTLS)
+				endpoints[id] = &commontypes.OrdererEndpoint{
+					ID:   id,
+					Host: serverConfigs[id].GRPC.Endpoint.Host,
+					Port: serverConfigs[id].GRPC.Endpoint.Port,
+				}
+			}
+			test.ServeManyWithConfigForTest(b.Context(), b, &discardRouter{}, serverConfigs...)
+
+			artifactsPath := b.TempDir()
+			_, err := testcrypto.CreateOrExtendConfigBlockWithCrypto(artifactsPath, &testcrypto.ConfigBlock{
+				ChannelID:        channelForTest,
+				OrdererEndpoints: endpoints,
+			})
+			require.NoError(b, err)
+			ordererConfig := mock.GetOrdererConnConfig(artifactsPath, noTLS)
+			broadcasters := make([]Broadcaster, streams)
+			for i := range broadcasters {
+				broadcasters[i], err = NewBroadcastStream(b.Context(), &ordererConfig)
+				require.NoError(b, err)
+			}
+			b.Cleanup(func() { connection.CloseConnectionsLog(broadcasters...) })
+
+			// One timed round costs more than Go's benchtime, so b.N stays at 1 or 2 and the run would be
+			// the streams' start-up and overshoot; timing at least 20 blocks per stream lets both average
+			// out. Blocks are smaller than BenchmarkSubmitPath's so those blocks hold few enough
+			// transactions to sign into the queue in seconds, even with ML-DSA.
+			const blockSize = 1_000
+			n := max(uint64(b.N), 20*uint64(streams)*blockSize) //nolint:gosec // int -> uint64.
+			adapter, stream := newSendPathBench(b, scheme, blockSize, n)
+			sendN := func(n uint64) uint64 {
+				sentBefore := setSendLimit(adapter, n)
+				g, gCtx := errgroup.WithContext(b.Context())
+				for _, br := range broadcasters {
+					g.Go(func() error {
+						return sendBlocks(gCtx, adapter, stream, workload.MapToEnvelopeBatch, br.SendBatch)
+					})
+				}
+				require.NoError(b, g.Wait())
+				return adapter.res.Metrics.GetState().TransactionsSent - sentBefore
+			}
+
+			// Warm up with one batch from every worker, as BenchmarkGenTx does, so the timer excludes startup.
+			sendN(uint64(adapter.res.Profile.Workers) * sendPathGenBatch)
+			// Wait for the queue to fill, so the timed run measures the send path rather than signing.
+			require.Eventually(b, stream.TxStream.QueueFull, 5*time.Minute, 10*time.Millisecond)
+			b.ResetTimer()
+			reportSentRate(b, sendN(n))
+		})
+	}
+}
 
 func TestBroadcast(t *testing.T) {
 	t.Parallel()
@@ -214,5 +293,20 @@ func (e *broadcastTestEnv) submit(
 		_, hdr, marshalErr := serialization.UnwrapEnvelope(d)
 		require.NoError(t, marshalErr)
 		require.Equal(t, txs[i].Id, hdr.TxId)
+	}
+}
+
+func (r *discardRouter) RegisterService(s serve.Servers) {
+	ab.RegisterAtomicBroadcastServer(s.GRPC, r)
+}
+
+func (*discardRouter) Broadcast(stream ab.AtomicBroadcast_BroadcastServer) error {
+	for {
+		if _, err := stream.Recv(); err != nil {
+			return err //nolint:wrapcheck // already a GRPC error.
+		}
+		if err := stream.Send(&broadcastSuccess); err != nil {
+			return err //nolint:wrapcheck // already a GRPC error.
+		}
 	}
 }

@@ -108,21 +108,21 @@ func NewSecuredConnection(
 
 // NewSecuredConnectionWithRetry creates the default connection with given transport credentials.
 func NewSecuredConnectionWithRetry(
-	t *testing.T,
+	tb testing.TB,
 	endpoint connection.WithAddress,
 	tlsConfig connection.TLSConfig,
 	retryProfile retry.Profile,
 ) *grpc.ClientConn {
-	t.Helper()
+	tb.Helper()
 	clientCreds, err := tlsConfig.ClientCredentials()
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	conn, err := connection.NewConnection(connection.ClientParameters{
 		Address: endpoint.Address(),
 		Creds:   clientCreds,
 		Retry:   &retryProfile,
 	})
-	require.NoError(t, err)
-	t.Cleanup(func() {
+	require.NoError(tb, err)
+	tb.Cleanup(func() {
 		_ = conn.Close()
 	})
 	return conn

@@ -248,20 +248,16 @@ func TestAuthAuthenticateIdentityCases(t *testing.T) {
 	env := newAuthTestEnvWithMutualTLS(t, TestEnvParams{})
 
 	// Success case: a genuine envelope yields a token scoped to the requested methods.
-	nonce, err := env.Client.IssueNonce(t.Context(), &emptypb.Empty{})
-	require.NoError(t, err)
-	resp, err := env.Client.AuthenticateIdentity(t.Context(), &committerpb.AuthenticateIdentityRequest{
-		SignedEnvelope: buildEnvelope(t, &env.EnvelopeParams, nonce.GetNonce()),
-		RequestedScope: []string{committerpb.QueryService_GetRows_FullMethodName},
-	})
+	params := *env.IssueParams
+	params.Scope = []string{committerpb.QueryService_GetRows_FullMethodName}
+	resp, err := acl.IssueToken(t.Context(), &params)
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.GetToken())
 	require.True(t, resp.GetExpireTime().AsTime().After(time.Now()))
 
 	// Failure cases.
-	// The nonce is single-use: once redeemed, the very same envelope is worthless to whoever captured it,
-	// even inside the freshness window.
-	nonce, err = env.Client.IssueNonce(t.Context(), &emptypb.Empty{})
+	// Redeem this envelope's nonce once, so the "replayed envelope" case below can send it again.
+	nonce, err := env.Client.IssueNonce(t.Context(), &emptypb.Empty{})
 	require.NoError(t, err)
 	replayed := buildEnvelope(t, &env.EnvelopeParams, nonce.GetNonce())
 	_, err = env.Client.AuthenticateIdentity(
@@ -314,6 +310,8 @@ func TestAuthAuthenticateIdentityCases(t *testing.T) {
 			wantErr:  "envelope carries no nonce",
 		},
 		{
+			// The nonce is single-use: once redeemed, the very same envelope is worthless to whoever captured
+			// it, even inside the freshness window.
 			name:     "replayed envelope",
 			envelope: replayed,
 			scope:    env.Scope,
@@ -467,7 +465,7 @@ func TestVerifyEnvelope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, _, err := authService.verifyEnvelope(tc.envelope, channelBundle, nil, tc.verificationTime)
+			_, err := authService.verifyEnvelope(tc.envelope, channelBundle, nil, tc.verificationTime)
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
@@ -488,6 +486,33 @@ func TestValidateTimestamp(t *testing.T) {
 			require.ErrorIs(t, validateTimestamp(tc.ts, time.Minute, time.Now()), errStaleEnvelope)
 		})
 	}
+}
+
+// TestNormalizeScope verifies a requested scope is trimmed, de-duplicated and stripped of blank entries.
+func TestNormalizeScope(t *testing.T) {
+	t.Parallel()
+	getRows := committerpb.QueryService_GetRows_FullMethodName
+	protected := map[string]bool{getRows: true}
+
+	for _, tc := range []struct {
+		name      string
+		requested []string
+	}{
+		{name: "padded entry is trimmed", requested: []string{"  " + getRows + " "}},
+		{name: "duplicate entry is dropped", requested: []string{getRows, getRows}},
+		{name: "blank entry is skipped", requested: []string{"", getRows}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			scope, err := normalizeScope(tc.requested, protected)
+			require.NoError(t, err)
+			require.Equal(t, []string{getRows}, scope)
+		})
+	}
+
+	// Blank entries alone leave nothing to scope the token to.
+	_, err := normalizeScope([]string{"", " "}, protected)
+	require.ErrorIs(t, err, errEmptyScope)
 }
 
 // TestAuthAcrossInstances verifies the instances share their state through the database: a nonce one instance

@@ -431,8 +431,9 @@ if err != nil {
 **At gRPC handlers**, convert every returned error through a `grpcerror.Wrap*` helper —
 never leak a raw internal error (stack traces must not cross the wire). Available
 (`utils/grpcerror/wrap.go`, all nil-safe): `WrapInternalError`, `WrapInvalidArgument`,
-`WrapCancelled`, `WrapFailedPrecondition`, `WrapUnimplemented`, `WrapNotFound`,
-`WrapResourceExhaustedOrCancelled(ctx, err)`, `WrapWithContext(err, ctx)`. Map sentinels
+`WrapCancelled`, `WrapFailedPrecondition`, `WrapUnimplemented`, `WrapNotFound`, `WrapUnavailable`,
+`WrapUnauthenticated`, `WrapPermissionDenied`, `WrapResourceExhaustedOrCancelled(ctx, err)`,
+`WrapWithContext(err, ctx)`. Map sentinels
 to codes with an `errors.Is` chain (`service/query/query_service.go:382`).
 
 **Sentinel errors:** declare `var ErrXxx = errors.New("...")` with a doc comment in a

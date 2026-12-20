@@ -12,6 +12,9 @@ delegating to the `AuthService`. This decouples the one-time, expensive signatur
 the many cheap per-call authorization checks, and works behind client-side load balancing because the
 authoritative state lives in one place (the state database), not on a socket or an instance.
 
+> This iteration adds the `AuthService` and its client helper (`utils/acl`). The Query Service and Sidecar do not
+> call `AuthorizeIdentity` yet; enforcement lands in #845.
+
 ## Structure
 
 The service is composed of focused collaborators, each with one responsibility:

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/committerpb"
-	"github.com/Chaguar/common/api/msppb"
 	"github.com/Chaguar/common/common/channelconfig"
 	"github.com/Chaguar/common/common/util"
 	"github.com/Chaguar/common/protoutil"
@@ -217,7 +216,7 @@ func (s *Service) AuthenticateIdentity(
 	}
 
 	certHash := util.ExtractCertificateHashFromContext(ctx)
-	identity, identityExpiresAt, err := s.verifyEnvelope(parsed, bundle, certHash, now)
+	identityExpiresAt, err := s.verifyEnvelope(parsed, bundle, certHash, now)
 	if err != nil {
 		logger.Debugf("Envelope verification failed: %v", err)
 		return nil, grpcerror.WrapUnauthenticated(errors.New("authentication failed"))
@@ -228,7 +227,7 @@ func (s *Service) AuthenticateIdentity(
 		expireTime = identityExpiresAt // A token never outlives the identity it stands for.
 	}
 	rec := &servicepb.TokenRecord{
-		Identity:       identity,
+		Identity:       parsed.signedData.Identity,
 		CertHashSha256: certHash,
 		Scope:          scope,
 		ExpireTime:     timestamppb.New(expireTime),
@@ -319,52 +318,52 @@ func (s *Service) allowChallenge() error {
 }
 
 // verifyEnvelope checks scoping, freshness, certificate binding, MSP resolution, expiry and the signature, then
-// returns the identity and when it expires (zero if it never does). Redeeming the nonce stays in
-// AuthenticateIdentity: it is the one stateful step.
+// returns when the identity expires (zero if it never does). Redeeming the nonce stays in AuthenticateIdentity:
+// it is the one stateful step.
 func (s *Service) verifyEnvelope(
 	parsed *parsedEnvelope, bundle *channelconfig.Bundle, certHash []byte, now time.Time,
-) (*msppb.Identity, time.Time, error) {
+) (time.Time, error) {
 	chdr := parsed.chdr
 	if chdr.GetType() != authEnvelopeType {
-		return nil, time.Time{}, errors.Wrapf(errEnvelopeScope, "unexpected header type %d", chdr.GetType())
+		return time.Time{}, errors.Wrapf(errEnvelopeScope, "unexpected header type %d", chdr.GetType())
 	}
 	if expected := bundle.ConfigtxValidator().ChannelID(); chdr.GetChannelId() != expected {
-		return nil, time.Time{}, errors.Wrapf(errEnvelopeScope,
+		return time.Time{}, errors.Wrapf(errEnvelopeScope,
 			"channel %q does not match %q", chdr.GetChannelId(), expected)
 	}
 	if len(parsed.payloadData) != 0 {
-		return nil, time.Time{}, errors.Wrapf(errEnvelopeScope,
+		return time.Time{}, errors.Wrapf(errEnvelopeScope,
 			"authentication envelope must carry an empty payload, got %d bytes", len(parsed.payloadData))
 	}
 
 	if err := validateTimestamp(chdr.GetTimestamp(), s.config.EnvelopeFreshnessWindow, now); err != nil {
-		return nil, time.Time{}, err
+		return time.Time{}, err
 	}
 
 	// The token binds to the certificate on the connection, and the envelope must claim exactly that one:
 	// a hash without a certificate, or a certificate without its hash, is refused rather than left unbound.
 	if !bytes.Equal(chdr.GetTlsCertHash(), certHash) {
-		return nil, time.Time{}, errCertBindingMismatch
+		return time.Time{}, errCertBindingMismatch
 	}
 
 	signedData := parsed.signedData
 	identity, err := bundle.MSPManager().DeserializeIdentity(signedData.Identity)
 	if err != nil {
-		return nil, time.Time{}, errors.Wrap(err, "failed to deserialize identity")
+		return time.Time{}, errors.Wrap(err, "failed to deserialize identity")
 	}
 	if err = identity.Validate(); err != nil {
-		return nil, time.Time{}, errors.Wrap(err, "identity is not valid")
+		return time.Time{}, errors.Wrap(err, "identity is not valid")
 	}
 	// Validate ignores certificate expiry, so it is checked here.
 	expiresAt := identity.ExpiresAt()
 	if !expiresAt.IsZero() && !now.Before(expiresAt) {
-		return nil, time.Time{}, errors.Newf("identity expired at %s", expiresAt)
+		return time.Time{}, errors.Newf("identity expired at %s", expiresAt)
 	}
 	if err = identity.Verify(signedData.Data, signedData.Signature); err != nil {
-		return nil, time.Time{}, errors.Wrap(err, "signature verification failed")
+		return time.Time{}, errors.Wrap(err, "signature verification failed")
 	}
 
-	return signedData.Identity, expiresAt, nil
+	return expiresAt, nil
 }
 
 // parseSignedEnvelope unpacks the envelope into the pieces verifyEnvelope inspects. The nonce comes from

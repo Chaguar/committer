@@ -108,10 +108,7 @@ func testMLDSAThresholdVerification(t *testing.T, params mldsa.Parameters) {
 	require.NoError(t, err)
 
 	const txID = "txid"
-	tx := &applicationpb.Tx{
-		Namespaces: []*applicationpb.TxNamespace{{NsId: "ns", NsVersion: 1}},
-		Metadata:   [][]byte{[]byte("value")},
-	}
+	tx := newMLDSATx()
 	msg, err := tx.Namespaces[0].QuickASN1Marshal(txID, tx.Metadata)
 	require.NoError(t, err)
 	good, err := sk.Sign(nil, msg, nil)
@@ -133,22 +130,43 @@ func testMLDSAThresholdVerification(t *testing.T, params mldsa.Parameters) {
 		&applicationpb.EndorsementWithIdentity{Endorsement: wrong})
 	require.NoError(t, v.VerifyNs(txID, tx, 0))
 
-	tx.Metadata[0] = []byte("tampered")
-	require.ErrorIs(t, v.VerifyNs(txID, tx, 0), signature.ErrSignatureMismatch)
-	tx.Metadata[0] = []byte("value")
 	for _, tc := range []struct {
-		name string
-		sig  []byte
+		name      string
+		sig       []byte
+		metadata  string
+		wantCause string
 	}{
-		{"wrong signer", wrong},
-		{"malformed signature", good[:len(good)-1]},
-		{"nonempty context", contextual},
-		{"prehashed message", prehashed},
+		{name: "tampered metadata", sig: good, metadata: "tampered"},
+		{name: "wrong signer", sig: wrong},
+		{name: "malformed signature", sig: good[:len(good)-1], wantCause: "invalid signature length"},
+		{name: "nonempty context", sig: contextual},
+		{name: "prehashed message", sig: prehashed},
 	} {
-		tx.Endorsements = testsig.CreateEndorsementsForThresholdRule(tc.sig)
-		// A later valid endorsement must not rescue the first one.
-		tx.Endorsements[0].EndorsementsWithIdentity = append(tx.Endorsements[0].EndorsementsWithIdentity,
-			&applicationpb.EndorsementWithIdentity{Endorsement: good})
-		require.ErrorIs(t, v.VerifyNs(txID, tx, 0), signature.ErrSignatureMismatch, tc.name)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tx := newMLDSATx()
+			if tc.metadata != "" {
+				tx.Metadata[0] = []byte(tc.metadata)
+			}
+			// With unchanged metadata, the valid second endorsement must not rescue the first.
+			tx.Endorsements = []*applicationpb.Endorsements{{
+				EndorsementsWithIdentity: []*applicationpb.EndorsementWithIdentity{
+					{Endorsement: tc.sig},
+					{Endorsement: good},
+				},
+			}}
+			err := v.VerifyNs(txID, tx, 0)
+			require.ErrorIs(t, err, signature.ErrSignatureMismatch)
+			if tc.wantCause != "" {
+				require.ErrorContains(t, err, tc.wantCause)
+			}
+		})
+	}
+}
+
+func newMLDSATx() *applicationpb.Tx {
+	return &applicationpb.Tx{
+		Namespaces: []*applicationpb.TxNamespace{{NsId: "ns", NsVersion: 1}},
+		Metadata:   [][]byte{[]byte("value")},
 	}
 }

@@ -214,7 +214,8 @@ load-profile:
     #                        No Fabric PKI required. Useful for performance testing.
     #                        The 'msp-identities' field is ignored when using these.
     #                        ML-DSA generates ML-DSA-65 keys. File-backed ML-DSA requires a seed-only
-    #                        DER PKCS#8 signing key and a DER SubjectPublicKeyInfo or PEM signing certificate.
+    #                        PKCS#8 signing key (DER or PRIVATE KEY PEM) and a DER SubjectPublicKeyInfo
+    #                        or PEM signing certificate.
     namespace-policies:
       # Example: MSP-based endorsement (requires 'artifacts-path' with crypto materials).
       0:

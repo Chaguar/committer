@@ -162,6 +162,55 @@ func TestMinimalInput(t *testing.T) {
 	require.Len(t, ret, 3)
 }
 
+func TestConfigRefreshRetainsNoneThresholdPolicy(t *testing.T) {
+	t.Parallel()
+
+	cryptoPath := t.TempDir()
+	initialBlock, err := testcrypto.CreateOrExtendConfigBlockWithCrypto(cryptoPath, &testcrypto.ConfigBlock{})
+	require.NoError(t, err)
+	refreshedBlock, err := testcrypto.CreateOrExtendConfigBlockWithCrypto(cryptoPath, &testcrypto.ConfigBlock{
+		PeerOrganizationCount: 1,
+	})
+	require.NoError(t, err)
+
+	config, serverConfig := defaultConfigQuickCutoff()
+	c := newTestState(t, config, serverConfig)
+	ctx, cancel := context.WithTimeout(t.Context(), testTimeout)
+	defer cancel()
+	stream, err := c.Client.StartStream(ctx)
+	require.NoError(t, err)
+
+	const namespace = "unsigned"
+	nsPolicy := policy.MakePolicy(t, namespace, &applicationpb.NamespacePolicy{
+		Rule: &applicationpb.NamespacePolicy_ThresholdRule{
+			ThresholdRule: &applicationpb.ThresholdRule{Scheme: signature.NoScheme},
+		},
+	})
+	tx := makeTX(namespace)
+	tx.Endorsements = []*applicationpb.Endorsements{{}}
+
+	// Step 1: Install the NONE policy and verify an unsigned transaction.
+	t.Log("Step 1: Install the NONE policy and verify an unsigned transaction")
+	requireTestCase(t, stream, &testCase{
+		update: &servicepb.VerifierUpdates{
+			Config:            &applicationpb.ConfigTransaction{Envelope: initialBlock.Data.Data[0]},
+			NamespacePolicies: &applicationpb.NamespacePolicies{Policies: []*applicationpb.PolicyItem{nsPolicy}},
+		},
+		req:            &servicepb.TxWithRef{Ref: committerpb.NewTxRef(fakeTxID, 1, 0), Content: tx},
+		expectedStatus: committerpb.Status_COMMITTED,
+	})
+
+	// Step 2: Refresh the config without resending the policy, then verify another unsigned transaction.
+	t.Log("Step 2: Refresh the config and verify an unsigned transaction under the retained policy")
+	requireTestCase(t, stream, &testCase{
+		update: &servicepb.VerifierUpdates{
+			Config: &applicationpb.ConfigTransaction{Envelope: refreshedBlock.Data.Data[0]},
+		},
+		req:            &servicepb.TxWithRef{Ref: committerpb.NewTxRef("after-refresh", 2, 0), Content: tx},
+		expectedStatus: committerpb.Status_COMMITTED,
+	})
+}
+
 func TestSignatureRule(t *testing.T) {
 	t.Parallel()
 	for _, keyAlgorithm := range []string{cryptogen.ECDSA, cryptogen.MLDSA65} {

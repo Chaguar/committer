@@ -34,6 +34,15 @@ const (
 	// tableNameTempl is the template for the table name for each namespace.
 	tableNameTempl = "ns_" + nsIDTemplatePlaceholder
 
+	// Short routine prefixes leave room for full namespace IDs in the 63-byte SQL identifier limit.
+
+	// ValidateReadsFuncTempl names the namespace read-validation function.
+	ValidateReadsFuncTempl = "val_ns_" + nsIDTemplatePlaceholder
+	// InsertStatesFuncTempl names the namespace insert function.
+	InsertStatesFuncTempl = "ins_ns_" + nsIDTemplatePlaceholder
+	// UpdateStatesFuncTempl names the namespace update function.
+	UpdateStatesFuncTempl = "upd_ns_" + nsIDTemplatePlaceholder
+
 	// TxStatusTableName is the name of the system table holding per-transaction status.
 	TxStatusTableName = "tx_status"
 )
@@ -43,6 +52,12 @@ var (
 	dbInitSQLStmt string
 	//go:embed create_namespace_tmpl.sql
 	createNamespaceSQLStmt string
+
+	namespaceDDLTemplate = strings.NewReplacer(
+		"${VALIDATE_READS_FUNCTION}", ValidateReadsFuncTempl,
+		"${INSERT_STATES_FUNCTION}", InsertStatesFuncTempl,
+		"${UPDATE_STATES_FUNCTION}", UpdateStatesFuncTempl,
+	).Replace(createNamespaceSQLStmt)
 
 	logger = flogging.MustGetLogger("db-init")
 
@@ -145,7 +160,7 @@ func ExecuteSQL(ctx context.Context, p *retry.Profile, pool *pgxpool.Pool, stmt 
 
 // MakeNsTablesQuery returns the query to create the table and functions for a namespace.
 func MakeNsTablesQuery(nsID string, tablets int) string {
-	query := FmtNsID(createNamespaceSQLStmt, nsID)
+	query := FmtNsID(namespaceDDLTemplate, nsID)
 	return fmtSplitIntoTablets(query, tablets)
 }
 

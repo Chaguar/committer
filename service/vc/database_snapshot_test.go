@@ -16,6 +16,7 @@ import (
 	"github.com/Chaguar/common/utils/retry"
 	"github.com/cockroachdb/errors"
 	"github.com/jackc/pgerrcode"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yugabyte/pgx/v5"
 	"github.com/yugabyte/pgx/v5/pgconn"
@@ -165,11 +166,15 @@ func TestCreateSnapshotDatabaseInvalidatesConnectionCache(t *testing.T) {
 	t.Log("Step 2: Cache the disabled connection flag")
 	require.NoError(t, statedb.AdminExec(ctx, env.DBConf,
 		fmt.Sprintf("ALTER DATABASE %s ALLOW_CONNECTIONS false", clone)))
-	pool, err := statedb.NewPool(ctx, &cloneConfig)
-	if pool != nil {
-		pool.Close()
-	}
-	require.ErrorContains(t, err, "not currently accepting connections")
+
+	// Wait for YugabyteDB to enforce the disabled flag before re-enabling it.
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		pool, poolErr := statedb.NewPool(ctx, &cloneConfig)
+		if pool != nil {
+			pool.Close()
+		}
+		require.ErrorContains(ct, poolErr, "not currently accepting connections")
+	}, 30*time.Second, 100*time.Millisecond)
 
 	// Step 3: Reproduce the clone workflow's non-DDL re-enable, which leaves the cache stale.
 	t.Log("Step 3: Re-enable without invalidating the catalog cache")
@@ -181,6 +186,13 @@ func TestCreateSnapshotDatabaseInvalidatesConnectionCache(t *testing.T) {
 	require.NoError(t, env.DB.pool.QueryRow(ctx,
 		"SELECT datallowconn FROM pg_database WHERE datname = $1", name).Scan(&allowsConnections))
 	require.True(t, allowsConnections)
+
+	// Confirm the refusal is still cached so Step 4 exercises invalidation.
+	pool, err := statedb.NewPool(ctx, &cloneConfig)
+	if pool != nil {
+		pool.Close()
+	}
+	require.ErrorContains(t, err, "not currently accepting connections")
 
 	// Step 4: Reusing a COMPLETE clone must invalidate the stale flag before returning success.
 	t.Log("Step 4: Reuse the clone and verify it accepts connections")
@@ -476,24 +488,19 @@ func TestSnapshotResubmissionSkipsReclone(t *testing.T) {
 
 func TestRejectSnapshotIfPriorNotCheckpointed(t *testing.T) {
 	t.Parallel()
-	inProgress := committerpb.Status_REJECTED_SNAPSHOT_IN_PROGRESS
-	noCheckpoint := committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT
 	tests := []struct {
 		name       string
 		block      uint64
 		priorState committerpb.SnapshotState_Status
-		wantStatus committerpb.Status
 		accepted   bool
 	}{
-		{"checkpointed accepts", 1000, committerpb.SnapshotState_CHECKPOINTED, 0, true},
-		// The stall this fixes: a snapshot that can never be hashed rests at ABORTED, and a
-		// later request must be admitted exactly as it is after a checkpoint.
-		{"aborted accepts", 1006, committerpb.SnapshotState_ABORTED, 0, true},
-		{"unspecified blocks 119", 1001, committerpb.SnapshotState_STATUS_UNSPECIFIED, inProgress, false},
-		{"pending blocks 119", 1002, committerpb.SnapshotState_PENDING, inProgress, false},
-		{"in_progress blocks 119", 1003, committerpb.SnapshotState_IN_PROGRESS, inProgress, false},
-		{"failed blocks 119", 1004, committerpb.SnapshotState_FAILED, inProgress, false},
-		{"completed blocks 120", 1005, committerpb.SnapshotState_COMPLETED, noCheckpoint, false},
+		{"checkpointed accepts", 1000, committerpb.SnapshotState_CHECKPOINTED, true},
+		{"aborted accepts", 1006, committerpb.SnapshotState_ABORTED, true},
+		{"unspecified rejects", 1001, committerpb.SnapshotState_STATUS_UNSPECIFIED, false},
+		{"pending rejects", 1002, committerpb.SnapshotState_PENDING, false},
+		{"in_progress rejects", 1003, committerpb.SnapshotState_IN_PROGRESS, false},
+		{"failed rejects", 1004, committerpb.SnapshotState_FAILED, false},
+		{"completed rejects", 1005, committerpb.SnapshotState_COMPLETED, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -536,7 +543,8 @@ func TestRejectSnapshotIfPriorNotCheckpointed(t *testing.T) {
 				require.NotEmpty(t, vTx.newWrites)
 				return
 			}
-			require.Equal(t, tc.wantStatus, vTx.invalidTxStatus[TxID(incomingTxID)])
+			status := vTx.invalidTxStatus[TxID(incomingTxID)]
+			require.Equal(t, committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT, status)
 			require.Empty(t, vTx.newWrites) // incoming _snapshot write removed
 		})
 	}

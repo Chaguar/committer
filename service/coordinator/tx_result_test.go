@@ -47,10 +47,8 @@ func TestTxCountWithVersionsAndFeedback(t *testing.T) {
 	require.EqualValues(t, 3, txCount(batch))
 	q := newTxStatusQueue(1)
 	require.True(t, q.write(t.Context(), batch))
-	require.EqualValues(t, 3, q.readyCount())
-	_, ok := q.read(t.Context())
-	require.True(t, ok)
-	require.Zero(t, q.readyCount())
+	require.EqualValues(t, 3, q.drain())
+	require.Zero(t, q.len())
 }
 
 func TestValidatorCommitterFiltersWholeResults(t *testing.T) {
@@ -83,6 +81,64 @@ func TestValidatorCommitterFiltersWholeResults(t *testing.T) {
 	require.Same(t, good, batch.TxResult[0])
 	require.Equal(t, dependencygraph.TxNodeBatch{node}, <-nodes)
 	require.Zero(t, vc.txBeingValidated.Count())
+}
+
+func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	metrics := newTestPerfMetrics()
+	oldVC := newValidatorCommitter(nil, metrics, newPolicyManager())
+	currentVC := newValidatorCommitter(nil, metrics, newPolicyManager())
+	cp := &dependencygraph.TransactionNode{VCTx: &servicepb.VcTx{Ref: committerpb.NewTxRef("checkpoint", 10, 0)}}
+	oldVC.addTxsBeingValidated(dependencygraph.TxNodeBatch{cp})
+	requeued := make(chan dependencygraph.TxNodeBatch, 1)
+	oldVC.recoverPendingTransactions(channel.NewWriter(ctx, requeued))
+	require.Len(t, requeued, 1)
+	currentVC.addTxsBeingValidated(<-requeued)
+
+	nodes := make(chan dependencygraph.TxNodeBatch, 2)
+	statuses := newTxStatusQueue(4)
+	receive := func(vc *validatorCommitter, batch *servicepb.TxStatusBatch) {
+		stream := &vcResultStream{batch: batch}
+		err := vc.receiveStatusAndForwardToOutput(ctx, stream, channel.NewWriter(ctx, nodes), statuses)
+		require.ErrorIs(t, err, io.EOF)
+	}
+	// Step 1: Drop stale feedback from the old VC after reassignment.
+	t.Log("Step 1: Drop stale feedback from the old VC after reassignment")
+	feedback := &servicepb.CheckpointFeedback{Signal: servicepb.CheckpointFeedback_HOLD, Ref: cp.VCTx.Ref}
+	receive(oldVC, &servicepb.TxStatusBatch{CheckpointFeedback: feedback})
+	require.Zero(t, statuses.len())
+	require.Empty(t, nodes)
+
+	// Step 2: Keep the old VC's ordinary result while dropping its stale feedback.
+	t.Log("Step 2: Keep the old VC's ordinary result while dropping its stale feedback")
+	ordinary := &dependencygraph.TransactionNode{VCTx: &servicepb.VcTx{Ref: committerpb.NewTxRef("ordinary", 10, 1)}}
+	oldVC.addTxsBeingValidated(dependencygraph.TxNodeBatch{ordinary})
+	result := &servicepb.TxResult{
+		Status: committerpb.NewTxStatusFromRef(ordinary.VCTx.Ref, committerpb.Status_COMMITTED),
+	}
+	receive(oldVC, &servicepb.TxStatusBatch{TxResult: []*servicepb.TxResult{result}, CheckpointFeedback: feedback})
+	require.Equal(t, 1, statuses.len())
+	batch, ok := statuses.read(ctx)
+	require.True(t, ok)
+	require.Nil(t, batch.CheckpointFeedback)
+	require.Len(t, batch.TxResult, 1)
+	require.Same(t, result, batch.TxResult[0])
+	require.Len(t, nodes, 1)
+	require.Equal(t, dependencygraph.TxNodeBatch{ordinary}, <-nodes)
+
+	// Step 3: Forward feedback from the current VC once and drop the duplicate.
+	t.Log("Step 3: Forward feedback from the current VC once and drop the duplicate")
+	receive(currentVC, &servicepb.TxStatusBatch{CheckpointFeedback: feedback})
+	receive(currentVC, &servicepb.TxStatusBatch{CheckpointFeedback: feedback})
+	require.Equal(t, 1, statuses.len())
+	batch, ok = statuses.read(ctx)
+	require.True(t, ok)
+	test.RequireProtoEqual(t, feedback, batch.CheckpointFeedback)
+	require.Empty(t, batch.TxResult)
+	require.Len(t, nodes, 1)
+	require.Equal(t, dependencygraph.TxNodeBatch{cp}, <-nodes)
+	require.Zero(t, statuses.len())
 }
 
 func TestPendingResultForwardedBeforeDependencyRelease(t *testing.T) {

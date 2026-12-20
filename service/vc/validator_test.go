@@ -364,13 +364,13 @@ func TestSnapshotGateEndToEnd(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, committerpb.Status_COMMITTED, s1.TxResult[0].Status.Status)
 
-	// Second, different snapshot is rejected because first is not CHECKPOINTED.
+	// Second snapshot is rejected because the first is still open.
 	secondTxID := "gate-second"
 	prepTx2, secondName := newIncomingSnapshotPreparedTx(t, env.dbEnv.DB, 700002, secondTxID)
 	writer.Write(prepTx2)
 	s2, ok := reader.Read()
 	require.True(t, ok)
-	require.Equal(t, committerpb.Status_REJECTED_SNAPSHOT_IN_PROGRESS, s2.TxResult[0].Status.Status)
+	require.Equal(t, committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT, s2.TxResult[0].Status.Status)
 
 	// No database and no _snapshot record for the rejected request.
 	require.False(t, cloneExists(t, env.dbEnv.DB, secondName))

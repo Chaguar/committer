@@ -16,6 +16,7 @@ import (
 	"github.com/Chaguar/common/common/channelconfig"
 	"github.com/Chaguar/common/msp"
 	"github.com/Chaguar/common/protoutil"
+	"github.com/Chaguar/common/tools/cryptogen"
 	"github.com/Chaguar/common/utils/testcrypto"
 	"github.com/hyperledger/fabric-lib-go/bccsp/factory"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
@@ -542,7 +543,7 @@ func TestAuthChallengeRateLimit(t *testing.T) {
 // newAuthTestEnvWithMutualTLS starts an AuthService whose tokens are bound to the client's certificate.
 func newAuthTestEnvWithMutualTLS(t *testing.T, params TestEnvParams) *TestEnv {
 	t.Helper()
-	credentials := test.NewCredentialsFactory(t)
+	credentials := test.NewCredentialsFactory(t, cryptogen.ECDSA)
 	params.ServerTLS, _ = credentials.CreateServerCredentials(t, connection.MutualTLSMode, "127.0.0.1")
 	params.ClientTLS, _ = credentials.CreateClientCredentials(t, connection.MutualTLSMode)
 	return NewAuthTestEnv(t, &params)

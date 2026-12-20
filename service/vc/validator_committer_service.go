@@ -264,6 +264,7 @@ func (vc *ValidatorCommitterService) receiveTransactions(
 	ctx context.Context,
 	stream servicepb.ValidationAndCommitService_StartValidateAndCommitStreamServer,
 ) error {
+	receivedTxBatch := channel.NewWriter(ctx, vc.queues.receivedTxBatch)
 	for ctx.Err() == nil {
 		b, err := stream.Recv()
 		if err != nil {
@@ -272,7 +273,15 @@ func (vc *ValidatorCommitterService) receiveTransactions(
 		txCount := len(b.Transactions)
 		logger.Debugf("Received batch of %d transactions", txCount)
 		promutil.AddToCounter(vc.metrics.transactionReceivedTotal, txCount)
-		vc.queues.receivedTxBatch <- b
+
+		// If Coordinator stops reading statuses, the status queue can fill and back
+		// up the pipeline until the input queue is full. After disconnect, a plain
+		// send would keep the old handler from releasing the stream slot, so the
+		// replacement stream that could drain statuses would be rejected.
+		// Queued work stays in VC; undelivered transactions remain eligible for replay.
+		if !receivedTxBatch.Write(b) {
+			return nil
+		}
 	}
 
 	return nil

@@ -8,14 +8,22 @@ package test
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/Chaguar/common/common/crypto/tlsgen"
+	"github.com/Chaguar/common/tools/cryptogen"
 	"github.com/Chaguar/common/utils/retry"
+	"github.com/cockroachdb/errors"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
@@ -23,11 +31,10 @@ import (
 )
 
 type (
-	// CredentialsFactory responsible for the creation of
-	// TLS certificates inside a TLSConfig for testing purposes
-	// by using the tls generation library of 'Hyperledger Fabric'.
+	// CredentialsFactory issues test TLS certificates from a single CA.
 	CredentialsFactory struct {
-		CertificateAuthority tlsgen.CA
+		ca     *cryptogen.CAParams
+		caPath string
 	}
 
 	// ServerStarter is a function that starts the server,
@@ -41,48 +48,77 @@ type (
 	RPCAttempt func(ctx context.Context, t *testing.T, cfg connection.TLSConfig) error
 )
 
-const (
-	defaultHostName = "127.0.0.1"
-
-	//nolint:revive // represents the default certificate's names.
-	PrivateKey       = "private-key.pem"
-	PublicKey        = "public-key.pem"
-	CACertificateKey = "ca-certificate.pem"
-)
+const defaultHostName = "127.0.0.1"
 
 // ServerModes is a list of server-side TLS modes used for testing.
 var ServerModes = []string{connection.MutualTLSMode, connection.OneSideTLSMode, connection.NoneTLSMode}
 
-// NewCredentialsFactory returns a CredentialsFactory with a new CA.
-func NewCredentialsFactory(t *testing.T) *CredentialsFactory {
+// NewCredentialsFactory uses cryptogen.ECDSA or cryptogen.MLDSA65 for both the CA and TLS leaf keys.
+func NewCredentialsFactory(t *testing.T, keyAlgorithm string) *CredentialsFactory {
 	t.Helper()
-	ca, err := tlsgen.NewCA()
-	require.NoError(t, err)
+	dir := t.TempDir()
+	ca := &cryptogen.CAParams{Name: "test-tls-ca", KeyAlgorithm: keyAlgorithm}
+	require.NoError(t, cryptogen.BuildCA(dir, ca))
 	return &CredentialsFactory{
-		CertificateAuthority: ca,
+		ca:     ca,
+		caPath: filepath.Join(dir, ca.Name+"-cert.pem"),
 	}
 }
 
-// CreateServerCredentials creates a server key pair given SAN(s) (Subject Alternative Name),
-// Writing it to a temp testing folder and returns a [connection.TLSConfig].
+// CreateServerCredentials issues a server certificate with the provided SANs.
 func (scm *CredentialsFactory) CreateServerCredentials(
 	t *testing.T,
 	tlsMode string,
 	san ...string,
 ) (connection.TLSConfig, string) {
 	t.Helper()
-	serverKeypair, err := scm.CertificateAuthority.NewServerCertKeyPair(san...)
-	require.NoError(t, err)
-	return scm.createTLSConfig(t, tlsMode, serverKeypair)
+	return scm.createCredentials(t, tlsMode, x509.ExtKeyUsageServerAuth, san)
 }
 
-// CreateClientCredentials creates a client key pair,
-// Writing it to a temp testing folder and returns a [connection.TLSConfig].
+// CreateClientCredentials issues a certificate for TLS client authentication.
 func (scm *CredentialsFactory) CreateClientCredentials(t *testing.T, tlsMode string) (connection.TLSConfig, string) {
 	t.Helper()
-	clientKeypair, err := scm.CertificateAuthority.NewClientCertKeyPair()
+	return scm.createCredentials(t, tlsMode, x509.ExtKeyUsageClientAuth, nil)
+}
+
+func (scm *CredentialsFactory) createCredentials(
+	t *testing.T, tlsMode string, usage x509.ExtKeyUsage, san []string,
+) (connection.TLSConfig, string) {
+	t.Helper()
+	key, err := newTLSLeafKey(scm.ca.KeyAlgorithm)
 	require.NoError(t, err)
-	return scm.createTLSConfig(t, tlsMode, clientKeypair)
+
+	dir := t.TempDir()
+	const name = "test-tls-leaf"
+	_, err = scm.ca.SignCertificate(dir, name, cryptogen.SignCertParams{
+		AlternateNames: san,
+		KeyUsage:       x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:    []x509.ExtKeyUsage{usage},
+		PublicKey:      key.Public(),
+	})
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	keyPath := filepath.Join(dir, "private-key.pem")
+	require.NoError(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
+
+	return connection.TLSConfig{
+		Mode:        tlsMode,
+		KeyPath:     keyPath,
+		CertPath:    filepath.Join(dir, name+"-cert.pem"),
+		CACertPaths: []string{scm.caPath},
+	}, dir
+}
+
+func newTLSLeafKey(keyAlgorithm string) (crypto.Signer, error) {
+	switch keyAlgorithm {
+	case cryptogen.ECDSA:
+		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case cryptogen.MLDSA65:
+		return mldsa.GenerateKey(mldsa.MLDSA65())
+	default:
+		return nil, errors.Newf("unsupported test TLS key algorithm: %q", keyAlgorithm)
+	}
 }
 
 /*
@@ -101,7 +137,7 @@ None        | can't connect    |        can't connect        |       connect.
 func RunSecureConnectionTest(t *testing.T, starter ServerStarter) {
 	t.Helper()
 	// create server and client credentials
-	tlsMgr := NewCredentialsFactory(t)
+	tlsMgr := NewCredentialsFactory(t, cryptogen.ECDSA)
 	for _, tc := range []struct {
 		serverMode string
 		clientMode string
@@ -159,39 +195,12 @@ func CreateClientWithTLS[T any](
 	return protoClient(conn)
 }
 
-// createTLSConfig creates a TLS configuration based on the
-// given TLS mode and credential bytes, and returns it along with the certificates' path.
-func (scm *CredentialsFactory) createTLSConfig(
-	t *testing.T,
-	connectionMode string,
-	keyPair *tlsgen.CertKeyPair,
-) (connection.TLSConfig, string) {
-	t.Helper()
-	tmpDir := t.TempDir()
-
-	privateKeyPath := filepath.Join(tmpDir, PrivateKey)
-	require.NoError(t, os.WriteFile(privateKeyPath, keyPair.Key, 0o600))
-
-	publicKeyPath := filepath.Join(tmpDir, PublicKey)
-	require.NoError(t, os.WriteFile(publicKeyPath, keyPair.Cert, 0o600))
-
-	caCertificatePath := filepath.Join(tmpDir, CACertificateKey)
-	require.NoError(t, os.WriteFile(caCertificatePath, scm.CertificateAuthority.CertBytes(), 0o600))
-
-	return connection.TLSConfig{
-		Mode:        connectionMode,
-		KeyPath:     privateKeyPath,
-		CertPath:    publicKeyPath,
-		CACertPaths: []string{caCertificatePath},
-	}, tmpDir
-}
-
 // CreateServerAndClientTLSConfig creates server and client TLS configurations given a TLS mode.
 func CreateServerAndClientTLSConfig(t *testing.T, tlsMode string) (
 	serverTLSConfig, clientTLSConfig connection.TLSConfig,
 ) {
 	t.Helper()
-	credsFactory := NewCredentialsFactory(t)
+	credsFactory := NewCredentialsFactory(t, cryptogen.ECDSA)
 	serverTLSConfig, _ = credsFactory.CreateServerCredentials(t, tlsMode, defaultHostName)
 	clientTLSConfig, _ = credsFactory.CreateClientCredentials(t, tlsMode)
 	return serverTLSConfig, clientTLSConfig

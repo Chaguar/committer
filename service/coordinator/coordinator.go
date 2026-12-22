@@ -38,8 +38,8 @@ type (
 	Service struct {
 		servicepb.UnimplementedCoordinatorServer
 		dependencyMgr         dependencygraph.DependencyManager
-		signatureVerifierMgr  *signatureVerifierManager
-		validatorCommitterMgr *validatorCommitterManager
+		signatureVerifierMgr  *serviceManager
+		validatorCommitterMgr *serviceManager
 		validatorCommitterAPI *validatorCommitterAPI
 		policyMgr             *policyManager
 		queues                *channels
@@ -147,26 +147,20 @@ func NewCoordinatorService(c *Config) *Service {
 
 	policyMgr := newPolicyManager()
 
-	svMgr := newSignatureVerifierManager(
-		&signVerifierManagerConfig{
-			clientConfig:             &c.Verifier,
-			incomingTxsForValidation: queues.depGraphToSigVerifierFreeTxs,
-			outgoingValidatedTxs:     queues.sigVerifierToVCServiceValidatedTxs,
-			metrics:                  metrics,
-			policyManager:            policyMgr,
-		},
-	)
+	svMgr := newVerifierManager(serviceManagerParams{
+		clientConfig: &c.Verifier,
+		incomingTxs:  queues.depGraphToSigVerifierFreeTxs,
+		outgoingTxs:  queues.sigVerifierToVCServiceValidatedTxs,
+		metrics:      metrics.verifiers,
+	}, policyMgr)
 
-	vcMgr := newValidatorCommitterManager(
-		&validatorCommitterManagerConfig{
-			clientConfig:                   &c.ValidatorCommitter,
-			incomingTxsForValidationCommit: queues.sigVerifierToVCServiceValidatedTxs,
-			outgoingValidatedTxsNode:       queues.vcServiceToDepGraphValidatedTxs,
-			outgoingTxsStatus:              queues.vcServiceToCoordinatorTxStatus,
-			metrics:                        metrics,
-			policyMgr:                      policyMgr,
-		},
-	)
+	vcMgr := newValidatorCommitterManager(serviceManagerParams{
+		clientConfig:    &c.ValidatorCommitter,
+		incomingTxs:     queues.sigVerifierToVCServiceValidatedTxs,
+		outgoingTxs:     queues.vcServiceToDepGraphValidatedTxs,
+		outgoingResults: queues.vcServiceToCoordinatorTxStatus,
+		metrics:         metrics.vcs,
+	}, policyMgr)
 
 	return &Service{
 		dependencyMgr:         depMgr,

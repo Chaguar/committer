@@ -99,7 +99,8 @@ nodes are sent to the `depGraphToSigVerifierFreeTxs` channel.
 
 ### Step 3. Signature Verification
 
-The [`Signature Verifier Manager`](/service/coordinator/signature_verifier_manager.go) receives dependency-free nodes from the `depGraphToSigVerifierFreeTxs` channel and acts as a load balancer,
+The `Signature Verifier Manager`, a shared [`serviceManager`](/service/coordinator/service_manager.go) instance built by
+`newVerifierManager`, receives dependency-free nodes from the `depGraphToSigVerifierFreeTxs` channel and acts as a load balancer,
 distributing the transactions across a pool of available `Signature Verifiers`. The manager also keeps track of all requests sent to each 
 verifier service. If a service fails, the manager forwards any pending requests to another available service to ensure no transactions are lost.
 These services perform preliminary checks, including signature
@@ -110,8 +111,9 @@ are passed along to the next stage via the `sigVerifierToVCServiceValidatedTxs` 
 
 ### Step 4. Final Validation and Commit
 
-The [`Validator-Committer Manager`](/service/coordinator/validator_committer_manager.go) receives verified transactions from the `sigVerifierToVCServiceValidatedTxs` channel and routes them to
-available `Validator-Committer` services. The manager also keeps track of all requests sent to each verifier service. If a service fails, the manager
+The `Validator-Committer Manager`, a shared [`serviceManager`](/service/coordinator/service_manager.go) instance built by
+`newValidatorCommitterManager`, receives verified transactions from the `sigVerifierToVCServiceValidatedTxs` channel and routes them to
+available `Validator-Committer` services. The manager also keeps track of all requests sent to each validator-committer service. If a service fails, the manager
 forwards any pending requests to another available service to ensure no transactions are lost.  The `Validator-Committer` services execute their own
 three-phase pipelined process (Prepare, Validate, Commit) to perform final MVCC checks against the database and commit the results.
 
@@ -130,7 +132,7 @@ Task 2 step **e**.
 
 The coordinator handles this feedback in three steps:
 
-1. Use the feedback's `TxRef` to remove the checkpoint from the responding VC worker's `txBeingValidated` map.
+1. Use the feedback's `TxRef` to remove the checkpoint from the responding VC worker's `txBeingProcessed` map.
    If the worker no longer tracks it, discard the feedback.
 2. Forward the remaining batch, including valid ordinary results. Drop it only if it has neither results nor feedback.
    After enqueueing the batch, release the tracked checkpoint's dependency-graph node so a retry does not wait on it.

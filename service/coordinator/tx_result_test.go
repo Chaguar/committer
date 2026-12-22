@@ -23,7 +23,7 @@ import (
 )
 
 type vcResultStream struct {
-	servicepb.ValidationAndCommitService_StartValidateAndCommitStreamClient
+	serviceStream
 	batch *servicepb.TxStatusBatch
 	done  bool
 }
@@ -53,9 +53,10 @@ func TestTxCountWithVersionsAndFeedback(t *testing.T) {
 
 func TestValidatorCommitterFiltersWholeResults(t *testing.T) {
 	t.Parallel()
-	vc := newValidatorCommitter(nil, newTestPerfMetrics(), newPolicyManager())
+	statuses := newTxStatusQueue(1)
+	vc := newTestVCWorker(newTestPerfMetrics(), statuses)
 	node := &dependencygraph.TransactionNode{VCTx: &servicepb.VcTx{Ref: committerpb.NewTxRef("tracked", 10, 0)}}
-	vc.addTxsBeingValidated(dependencygraph.TxNodeBatch{node})
+	vc.addTxsBeingProcessed(dependencygraph.TxNodeBatch{node})
 	good := &servicepb.TxResult{
 		Status: committerpb.NewTxStatusFromRef(node.VCTx.Ref, committerpb.Status_COMMITTED),
 		BlindWriteVersions: []*committerpb.NamespaceWriteVersions{{
@@ -72,35 +73,34 @@ func TestValidatorCommitterFiltersWholeResults(t *testing.T) {
 	}
 	stream := &vcResultStream{batch: &servicepb.TxStatusBatch{TxResult: []*servicepb.TxResult{untracked, good, good}}}
 	nodes := make(chan dependencygraph.TxNodeBatch, 1)
-	statuses := newTxStatusQueue(1)
-	err := vc.receiveStatusAndForwardToOutput(t.Context(), stream, channel.NewWriter(t.Context(), nodes), statuses)
+	err := vc.receiveResultsAndForward(t.Context(), stream, channel.NewWriter(t.Context(), nodes))
 	require.ErrorIs(t, err, io.EOF)
 	batch, ok := statuses.read(t.Context())
 	require.True(t, ok)
 	require.Len(t, batch.TxResult, 1)
 	require.Same(t, good, batch.TxResult[0])
 	require.Equal(t, dependencygraph.TxNodeBatch{node}, <-nodes)
-	require.Zero(t, vc.txBeingValidated.Count())
+	require.Zero(t, vc.txBeingProcessed.Count())
 }
 
 func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	metrics := newTestPerfMetrics()
-	oldVC := newValidatorCommitter(nil, metrics, newPolicyManager())
-	currentVC := newValidatorCommitter(nil, metrics, newPolicyManager())
+	statuses := newTxStatusQueue(4)
+	oldVC := newTestVCWorker(metrics, statuses)
+	currentVC := newTestVCWorker(metrics, statuses)
 	cp := &dependencygraph.TransactionNode{VCTx: &servicepb.VcTx{Ref: committerpb.NewTxRef("checkpoint", 10, 0)}}
-	oldVC.addTxsBeingValidated(dependencygraph.TxNodeBatch{cp})
+	oldVC.addTxsBeingProcessed(dependencygraph.TxNodeBatch{cp})
 	requeued := make(chan dependencygraph.TxNodeBatch, 1)
 	oldVC.recoverPendingTransactions(channel.NewWriter(ctx, requeued))
 	require.Len(t, requeued, 1)
-	currentVC.addTxsBeingValidated(<-requeued)
+	currentVC.addTxsBeingProcessed(<-requeued)
 
 	nodes := make(chan dependencygraph.TxNodeBatch, 2)
-	statuses := newTxStatusQueue(4)
-	receive := func(vc *validatorCommitter, batch *servicepb.TxStatusBatch) {
+	receive := func(vc *serviceWorker, batch *servicepb.TxStatusBatch) {
 		stream := &vcResultStream{batch: batch}
-		err := vc.receiveStatusAndForwardToOutput(ctx, stream, channel.NewWriter(ctx, nodes), statuses)
+		err := vc.receiveResultsAndForward(ctx, stream, channel.NewWriter(ctx, nodes))
 		require.ErrorIs(t, err, io.EOF)
 	}
 	// Step 1: Drop stale feedback from the old VC after reassignment.
@@ -113,7 +113,7 @@ func TestValidatorCommitterDropsCheckpointFeedbackAfterReassignment(t *testing.T
 	// Step 2: Keep the old VC's ordinary result while dropping its stale feedback.
 	t.Log("Step 2: Keep the old VC's ordinary result while dropping its stale feedback")
 	ordinary := &dependencygraph.TransactionNode{VCTx: &servicepb.VcTx{Ref: committerpb.NewTxRef("ordinary", 10, 1)}}
-	oldVC.addTxsBeingValidated(dependencygraph.TxNodeBatch{ordinary})
+	oldVC.addTxsBeingProcessed(dependencygraph.TxNodeBatch{ordinary})
 	result := &servicepb.TxResult{
 		Status: committerpb.NewTxStatusFromRef(ordinary.VCTx.Ref, committerpb.Status_COMMITTED),
 	}
@@ -145,9 +145,10 @@ func TestPendingResultForwardedBeforeDependencyRelease(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	vc := newValidatorCommitter(nil, newTestPerfMetrics(), newPolicyManager())
+	statuses := newTxStatusQueue(0)
+	vc := newTestVCWorker(newTestPerfMetrics(), statuses)
 	node := &dependencygraph.TransactionNode{VCTx: &servicepb.VcTx{Ref: committerpb.NewTxRef("retry", 10, 0)}}
-	vc.addTxsBeingValidated(dependencygraph.TxNodeBatch{node})
+	vc.addTxsBeingProcessed(dependencygraph.TxNodeBatch{node})
 	result := &servicepb.TxResult{
 		Status: committerpb.NewTxStatusFromRef(node.VCTx.Ref, committerpb.Status_COMMITTED),
 		BlindWriteVersions: []*committerpb.NamespaceWriteVersions{{
@@ -157,10 +158,9 @@ func TestPendingResultForwardedBeforeDependencyRelease(t *testing.T) {
 	}
 	stream := &vcResultStream{batch: &servicepb.TxStatusBatch{TxResult: []*servicepb.TxResult{result}}}
 	nodes := make(chan dependencygraph.TxNodeBatch)
-	statuses := newTxStatusQueue(0)
 	var receiveErr error
 	done := test.RunServiceForTest(ctx, t, func(ctx context.Context) error {
-		receiveErr = vc.receiveStatusAndForwardToOutput(ctx, stream, channel.NewWriter(ctx, nodes), statuses)
+		receiveErr = vc.receiveResultsAndForward(ctx, stream, channel.NewWriter(ctx, nodes))
 		if errors.Is(receiveErr, io.EOF) {
 			return nil
 		}
@@ -175,4 +175,14 @@ func TestPendingResultForwardedBeforeDependencyRelease(t *testing.T) {
 	require.Equal(t, dependencygraph.TxNodeBatch{node}, released)
 	require.True(t, done.WaitForReady(ctx))
 	require.ErrorIs(t, receiveErr, io.EOF)
+}
+
+// newTestVCWorker returns a validator-committer worker without a connection, for driving
+// receiveResultsAndForward with a fake stream.
+func newTestVCWorker(metrics *perfMetrics, statuses *txStatusQueue) *serviceWorker {
+	return &serviceWorker{params: &serviceManagerParams{
+		adaptor:         &vcAdaptor{policyMgr: newPolicyManager()},
+		outgoingResults: statuses,
+		metrics:         metrics.vcs,
+	}}
 }

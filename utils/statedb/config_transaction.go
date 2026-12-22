@@ -17,8 +17,8 @@ import (
 	"github.com/yugabyte/pgx/v5/pgxpool"
 )
 
-// selectConfigTransaction reads the committed configuration transaction by its well-known key.
-var selectConfigTransaction = fmt.Sprintf(
+// selectConfigTransactionSQL reads the committed configuration transaction by its well-known key.
+var selectConfigTransactionSQL = fmt.Sprintf(
 	"SELECT value, version FROM %s WHERE key = $1", TableName(committerpb.ConfigNamespaceID),
 )
 
@@ -55,7 +55,7 @@ func (t *ConfigVersionTracker) Accept(configTX *applicationpb.ConfigTransaction)
 // envelope - not an error - during bootstrap. Shared, so no two readers disagree on the authoritative row.
 func ReadConfigTransaction(ctx context.Context, pool *pgxpool.Pool) (*applicationpb.ConfigTransaction, error) {
 	configTX := &applicationpb.ConfigTransaction{}
-	err := pool.QueryRow(ctx, selectConfigTransaction, []byte(committerpb.ConfigKey)).
+	err := pool.QueryRow(ctx, selectConfigTransactionSQL, []byte(committerpb.ConfigKey)).
 		Scan(&configTX.Envelope, &configTX.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return configTX, nil

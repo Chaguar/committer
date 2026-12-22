@@ -58,10 +58,10 @@ The service is composed of focused collaborators, each with one responsibility:
 
 - **`configProvider`** (`config_provider.go`) — *reads* the latest committed channel configuration from the
   `ns__config` namespace and exposes it as a `channelconfig.Bundle`, refreshing on an interval. The auth
-  service never owns or mutates configuration, it only reads what the sidecar and coordinator commit.
+  service never owns or mutates configuration; it only reads the configuration the committer commits.
 - **`database`** (`database.go`) — persists the token-to-identity bindings in the `auth_tokens` table,
   keyed by each token's SHA-256 (with the client's MSP identity, certificate binding, scope, and expiry),
-  and the unredeemed nonces in the `auth_nonces` table.
+  and the unconsumed nonces in the `auth_nonces` table.
 - **`Service`** (`auth_service.go`) — owns the above and exposes the gRPC handlers: `AuthenticateIdentity`
   verifies a signed envelope (scope, freshness, certificate binding, MSP identity and its expiry, signature)
   and issues a token, and `AuthorizeIdentity` answers authorization decisions, with `policy.go` resolving the
@@ -79,7 +79,7 @@ Only the persisted `TokenRecord` is internal, in `api/servicepb`.
   token-to-identity binding to the store. The token expires after `token-ttl` or when the identity's
   certificate does, whichever comes first, so a token never outlives the identity it stands for.
   `requested_scope` lists the resources the token may reach, and the token reaches nothing else; an empty
-  scope is refused before the nonce is spent. Each entry is the gRPC full-method name
+  scope is refused before the nonce is consumed. Each entry is the gRPC full-method name
   of a Query, Sidecar or Deliver RPC (e.g. `/committerpb.QueryService/GetRows`); entries are trimmed and
   de-duplicated. The scope never adds authority: the identity's policy still decides each resource it names.
 - `IssueNonce() -> nonce, expire_time` — issues the single-use challenge a client must sign into its
@@ -105,7 +105,7 @@ to `AuthenticateIdentity`. Because the envelope's signature covers the whole mar
 `SignatureHeader` is part of that payload — the nonce cannot be substituted without invalidating the
 signature.
 
-The nonce is **consumed** when redeemed: `AuthenticateIdentity` deletes the row and requires that exactly one
+The nonce is **consumed** when its envelope is redeemed: `AuthenticateIdentity` deletes the row and requires that exactly one
 row was removed, so a second presentation of the same envelope fails. That single `DELETE` is what
 makes the guarantee atomic even when two redemptions race, and even across instances.
 
@@ -147,22 +147,22 @@ non-mTLS path exists only for local development and tests and must not be used i
 > **Not yet implemented.** This section describes how the Query Service and Sidecar will enforce access. Neither
 > calls the `AuthService` yet; this will be enforced in a future separate codebase update.
 
-- **Per RPC.** Every gRPC server built by `utils/serve` carries ACL interceptors, and a resource server turns them
-  on when it registers, before it starts serving, so enforcement starts with the first RPC. The interceptors send
-  the caller's token and the connection's TLS certificate hash to `AuthorizeIdentity`. The call proceeds only if
-  it succeeds; otherwise it fails with the exact status code `AuthorizeIdentity` returned. Health checks
-  (`grpc.health.v1.Health`) are exempt.
-- **Streams.** A stream is authorized when it opens and binds the token it presented. Every send and receive then
-  checks that token's expiry locally and, once `stream-re-authorize-interval` has passed, calls
+- **Per RPC.** Every gRPC server built by `utils/serve` will carry ACL interceptors, which a resource server will
+  turn on when it registers, before it starts serving, so enforcement starts with the first RPC. The interceptors
+  will send the caller's token and the connection's TLS certificate hash to `AuthorizeIdentity`. The call will
+  proceed only if that succeeds; otherwise it will fail with the exact status code `AuthorizeIdentity` returned.
+  Health checks (`grpc.health.v1.Health`) will be exempt.
+- **Streams.** A stream will be authorized when it opens and will bind the token it presented. Every send and
+  receive will then check that token's expiry locally and, once a re-authorization interval has passed, call
   `AuthorizeIdentity` on it again against the latest configuration, catching a policy change such as the
-  identity's organization being removed. The re-check holds the stream's lock, so no message crosses until the
-  new decision is known. An expired token or a failed re-check ends the stream on its next message.
-- **Fail-closed.** If a resource server cannot reach the `AuthService`, a unary call, a stream establishment and
-  an open stream's re-authorization all fail, and the failed re-authorization ends the stream. Each
-  `AuthorizeIdentity` call is bounded by `authorize-timeout`. Run multiple `AuthService` instances: all state is
-  in the shared database, so any instance can serve any request.
-- **Opt-in per service.** A resource server enforces only when its configuration has an `auth:` section (see
-  *Configuration*); without one, it serves without ACL checks.
+  identity's organization being removed. The re-check will hold the stream's lock, so no message crosses until
+  the new decision is known. An expired token or a failed re-check will end the stream on its next message.
+- **Fail-closed.** If a resource server cannot reach the `AuthService`, a unary call, a stream establishment and an
+  open stream's re-authorization will all fail, and a failed re-authorization will end the stream. Each
+  `AuthorizeIdentity` call will be bounded by a timeout. Run multiple `AuthService` instances: all state is in the
+  shared database, so any instance can serve any request.
+- **Opt-in per service.** A resource server will enforce only when its configuration enables it (see
+  *Configuration*); without that, it serves without ACL checks.
 
 ## Client helpers (`utils/acl`)
 
@@ -179,10 +179,10 @@ stream always presents a live token.
   `nonce-ttl`, `config-refresh-interval`, `sweep-interval`, `challenge-rate-limit`, and the state
   `database`, whose `retry` profile governs every query. Use `mtls` for the server TLS mode so tokens are
   certificate-bound.
-- **Resource servers** (Query, Sidecar), **not yet implemented**: an optional `auth:` section listing every
-  `AuthService` instance under `endpoints` (calls are balanced across them) and the `tls` to reach them, plus
-  `stream-re-authorize-interval` (default 1m) and `authorize-timeout` (default 10s). Without the section, the
-  service serves without ACL enforcement.
+- **Resource servers** (Query, Sidecar), **not yet implemented**: each will take an optional section listing every
+  `AuthService` instance (calls balanced across them) and the TLS to reach them, plus the stream re-authorization
+  interval and the `AuthorizeIdentity` timeout. The key names and defaults will be set by the enforcement update;
+  without the section, a service will serve without ACL enforcement.
 
 ## Policy resolution
 
@@ -204,8 +204,9 @@ the section names none (`policy.go`).
   resolution for an authentication - so they share a token-bucket limit
   (`challenge-rate-limit`, default 200/s, burst 50) and return
   `ResourceExhausted` above it. This is deliberately separate from the server-wide `rate-limit`, which is off by
-  default for the `AuthService`: `AuthorizeIdentity` is called once per protected RPC by the resource servers, so
-  its rate tracks the whole cluster's traffic, and a per-instance cap on it would refuse legitimate checks. The limit is global
+  default for the `AuthService`: once enforcement is implemented, the resource servers will call `AuthorizeIdentity`
+  once per protected RPC, so its rate will track the whole cluster's traffic, and a per-instance cap on it would
+  refuse legitimate checks. The limit is global
   per instance, not per client, so it caps total load rather than isolating one caller; mTLS is what
   restricts who can reach the service at all.
 - **Cost per protected RPC** (once enforcement is implemented). Every unary call, stream establishment and stream
@@ -227,8 +228,7 @@ the section names none (`policy.go`).
   query and block delivery return whole blocks spanning every namespace, and a block cannot be filtered
   to a subset without breaking the verification clients perform on it. A scope enforceable on two
   resources and meaning "denied entirely" on the rest is a poor primitive, and the obvious
-  implementation fails open, since a request naming no namespaces means *every* namespace. See the RFC's
-  "Future work: namespace scoping".
+  implementation fails open, since a request naming no namespaces means *every* namespace.
 - **Bootstrap.** Until the first configuration block is committed and observed, `AuthenticateIdentity` and
-  `AuthorizeIdentity` return `Unavailable` (`IssueNonce` still answers); protected APIs reject calls until
-  enforcement becomes active.
+  `AuthorizeIdentity` return `Unavailable` (`IssueNonce` still answers). Once enforcement is implemented,
+  protected APIs will reject calls until the configuration is loaded.

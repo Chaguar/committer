@@ -54,8 +54,8 @@ func TestDatabaseDeleteExpired(t *testing.T) {
 	require.NoError(t, db.consumeNonce(ctx, liveNonce, now))
 }
 
-// TestDatabaseConsumeNonceRejects covers every nonce that must not redeem. "Already consumed" is the
-// property the whole challenge rests on: a captured envelope carrying a spent nonce is worthless.
+// TestDatabaseConsumeNonceRejects covers every nonce that must not be consumed. "Already consumed" is the
+// property the whole challenge rests on: a captured envelope carrying a consumed nonce is worthless.
 func TestDatabaseConsumeNonceRejects(t *testing.T) {
 	t.Parallel()
 	db := newDatabaseForTest(t)
@@ -68,19 +68,18 @@ func TestDatabaseConsumeNonceRejects(t *testing.T) {
 	require.NoError(t, db.consumeNonce(t.Context(), consumed, now))
 
 	for _, tc := range []struct {
-		name      string
-		nonce     []byte
-		consumeAt time.Time
+		name  string
+		nonce []byte
 	}{
-		{name: "never issued", nonce: bytes.Repeat([]byte{0x01}, randomLength), consumeAt: now},
-		{name: "not the issued length", nonce: []byte("invented-nonce-value"), consumeAt: now},
-		{name: "empty", nonce: nil, consumeAt: now},
-		{name: "already consumed", nonce: consumed, consumeAt: now},
-		{name: "expired", nonce: expiredNonce, consumeAt: now},
+		{name: "never issued", nonce: bytes.Repeat([]byte{0x01}, randomByteCount)},
+		{name: "not the issued length", nonce: []byte("invented-nonce-value")},
+		{name: "empty", nonce: nil},
+		{name: "already consumed", nonce: consumed},
+		{name: "expired", nonce: expiredNonce},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			require.ErrorIs(t, db.consumeNonce(t.Context(), tc.nonce, tc.consumeAt), errNonceNotFound)
+			require.ErrorIs(t, db.consumeNonce(t.Context(), tc.nonce, now), errNonceNotFound)
 		})
 	}
 }
@@ -98,9 +97,9 @@ func newDatabaseForTest(t *testing.T) *database {
 // testRecord builds a token record with the given expiry.
 func testRecord(expireTime time.Time) *servicepb.TokenRecord {
 	return &servicepb.TokenRecord{
-		Identity:       &msppb.Identity{MspId: "Org1MSP"},
-		CertHashSha256: []byte{0x01, 0x02, 0x03},
-		Scope:          []string{committerpb.QueryService_GetRows_FullMethodName},
-		ExpireTime:     timestamppb.New(expireTime),
+		Identity:    &msppb.Identity{MspId: "Org1MSP"},
+		TlsCertHash: []byte{0x01, 0x02, 0x03},
+		Scope:       []string{committerpb.QueryService_GetRows_FullMethodName},
+		ExpireTime:  timestamppb.New(expireTime),
 	}
 }

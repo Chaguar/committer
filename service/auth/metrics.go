@@ -40,7 +40,7 @@ func newAuthServiceMetrics() *perfMetrics {
 			Namespace: namespace,
 			Subsystem: subsystemConfig,
 			Name:      "last_refresh_timestamp_seconds",
-			Help:      "Unix time of the last successful channel-configuration refresh.",
+			Help:      "Unix time of the last successful read of the channel configuration, whether or not it changed.",
 		}),
 	}
 }

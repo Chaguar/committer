@@ -227,6 +227,8 @@ The system handles failures in any service and ensures correctness.
 
 **Query Service Failure.** The Query Service is stateless and holds no persistent state. On restart, it reconnects to the database and resumes serving queries immediately. Clients experience a brief interruption and can retry against another Query Service instance. See [Query Service Error Handling and Recovery](query-service.md#error-handling-and-recovery) for more details.
 
+**Auth Service Failure.** Instances hold no state of their own: nonces and tokens live in the database, so a client retries against another instance, and a nonce issued by the failed instance is still consumable elsewhere. See [auth-service.md](auth-service.md) for more details.
+
 **Snapshot Hasher Failure.** The Snapshot Hasher holds no state of its own; the snapshot record is the state. While it is down, committing continues unaffected and only snapshot hashing is delayed: every record accumulated in the meantime is discovered once it returns. A restart mid-hash leaves the record `IN_PROGRESS` and the partial digest is discarded, so the first poll after restart re-hashes the same immutable clone to the same digest. See [Snapshot Hasher Failure and Recovery](snapshot-hasher.md#7-failure-and-recovery) for more details.
 
 **Database Node Failure.** Database node failures are handled by shard replication; if a shard fails, its replicas remain available. A catastrophic failure or corruption of the entire state database requires rebuilding the state by reprocessing all blocks from the Ordering Service. 

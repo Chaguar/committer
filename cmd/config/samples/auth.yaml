@@ -130,9 +130,8 @@ database:
     max-elapsed-time: 15m
 
 # Maximum lifetime of an issued token; a token never outlives the client's certificate.
-# Past it the resource server rejects the token and the client must authenticate again.
-# It also bounds how long an open stream lives,
-# since a stream cannot outlive the token that established it. Default: 5m
+# Past this, the resource server rejects the token and the client must authenticate again,
+# and an open stream will not outlive the token that established it. Default: 5m
 token-ttl: 5m
 
 # Bounds how far an authentication envelope's timestamp may deviate from the server's clock. Replay is
@@ -140,11 +139,11 @@ token-ttl: 5m
 # long an unredeemed envelope stays presentable. Default: 5m
 envelope-freshness-window: 5m
 
-# How long a server-issued authentication nonce remains redeemable. A client must call IssueNonce and
+# How long a server-issued authentication nonce remains consumable. A client must call IssueNonce and
 # sign the returned nonce into its envelope before calling AuthenticateIdentity; the nonce is consumed on use,
 # so a captured envelope cannot be replayed. This only has to cover the IssueNonce -> AuthenticateIdentity round
 # trip.
-# A shorter window means fewer unredeemed nonces held in the database. Default: 1m.
+# A shorter window means fewer unconsumed nonces held in the database. Default: 1m.
 nonce-ttl: 1m
 
 # How often the service reads the latest committed channel configuration from the state database to

@@ -20,7 +20,7 @@ type Config struct {
 	Database *statedb.Config `mapstructure:"database" validate:"required"`
 	// TokenTTL is the maximum lifetime of an issued token; a token never outlives the client's certificate.
 	TokenTTL time.Duration `mapstructure:"token-ttl" default:"5m" validate:"gt=0"`
-	// NonceTTL is how long an issued nonce stays redeemable.
+	// NonceTTL is how long an issued nonce stays consumable.
 	NonceTTL time.Duration `mapstructure:"nonce-ttl" default:"1m" validate:"gt=0"`
 	// EnvelopeFreshnessWindow bounds an envelope timestamp's deviation from the server clock.
 	EnvelopeFreshnessWindow time.Duration `mapstructure:"envelope-freshness-window" default:"5m" validate:"gt=0"`

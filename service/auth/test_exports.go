@@ -113,7 +113,7 @@ func NewAuthTestEnv(t *testing.T, params *TestEnvParams) *TestEnv {
 
 // NewAuthClientTestEnv connects to running AuthService instances and
 // signs as the first peer identity found under artifactsPath. The client balances across the instances,
-// so a nonce issued by one of them is redeemed at another. Its tokens are scoped to every protected RPC.
+// so a nonce issued by one of them can be consumed at another. Its tokens are scoped to every protected RPC.
 func NewAuthClientTestEnv(
 	t *testing.T, config *connection.MultiClientConfig, artifactsPath, channelID string,
 ) *TestEnv {

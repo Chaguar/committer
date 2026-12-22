@@ -14,6 +14,7 @@ import (
 
 	"github.com/Chaguar/common/api/committerpb"
 	"github.com/Chaguar/common/common/channelconfig"
+	"github.com/Chaguar/common/common/policies"
 	"github.com/Chaguar/common/msp"
 	"github.com/Chaguar/common/protoutil"
 	"github.com/Chaguar/common/tools/cryptogen"
@@ -56,9 +57,9 @@ func TestAuthSecureConnection(t *testing.T) {
 	)
 }
 
-// TestAuthAuthorizeIdentityCases verifies the auth service's AuthorizeIdentity method under various token and
+// TestAuthorizeIdentity verifies the auth service's AuthorizeIdentity method under various token and
 // resource conditions.
-func TestAuthAuthorizeIdentityCases(t *testing.T) {
+func TestAuthorizeIdentity(t *testing.T) {
 	t.Parallel()
 
 	artifactsPath := t.TempDir()
@@ -254,9 +255,9 @@ func TestAuthorizeIdentityFollowsConfigUpdate(t *testing.T) {
 	}, 10*time.Second, 100*time.Millisecond)
 }
 
-// TestAuthAuthenticateIdentityCases verifies the auth service's AuthenticateIdentity method under various envelope
+// TestAuthenticateIdentity verifies the auth service's AuthenticateIdentity method under various envelope
 // conditions.
-func TestAuthAuthenticateIdentityCases(t *testing.T) {
+func TestAuthenticateIdentity(t *testing.T) {
 	t.Parallel()
 
 	env := newAuthTestEnvWithMutualTLS(t, TestEnvParams{})
@@ -270,7 +271,7 @@ func TestAuthAuthenticateIdentityCases(t *testing.T) {
 	require.True(t, resp.GetExpireTime().AsTime().After(time.Now()))
 
 	// Failure cases.
-	// Redeem this envelope's nonce once, so the "replayed envelope" case below can send it again.
+	// Consume this envelope's nonce once, so the "replayed envelope" case below can send it again.
 	nonce, err := env.Client.IssueNonce(t.Context(), &emptypb.Empty{})
 	require.NoError(t, err)
 	replayed := buildEnvelope(t, &env.EnvelopeParams, nonce.GetNonce())
@@ -306,12 +307,12 @@ func TestAuthAuthenticateIdentityCases(t *testing.T) {
 			envelope: &common.Envelope{},
 			scope:    env.Scope,
 			wantCode: codes.Unauthenticated,
-			wantErr:  "authentication failed",
+			wantErr:  errAuthenticationFailed.Error(),
 		},
 		{
-			// A client cannot invent its own challenge: only a nonce the server issued is redeemable.
+			// A client cannot invent its own challenge: only a nonce the server issued is consumable.
 			name:     "nonce the server never issued",
-			envelope: buildEnvelope(t, &env.EnvelopeParams, bytes.Repeat([]byte{0x01}, randomLength)),
+			envelope: buildEnvelope(t, &env.EnvelopeParams, bytes.Repeat([]byte{0x01}, randomByteCount)),
 			scope:    env.Scope,
 			wantCode: codes.Unauthenticated,
 			wantErr:  errNonceNotFound.Error(),
@@ -324,7 +325,7 @@ func TestAuthAuthenticateIdentityCases(t *testing.T) {
 			wantErr:  "envelope carries no nonce",
 		},
 		{
-			// The nonce is single-use: once redeemed, the very same envelope is worthless to whoever captured
+			// The nonce is single-use: once consumed, the very same envelope is worthless to whoever captured
 			// it, even inside the freshness window.
 			name:     "replayed envelope",
 			envelope: replayed,
@@ -337,12 +338,14 @@ func TestAuthAuthenticateIdentityCases(t *testing.T) {
 			envelope: withCertHash([]byte{0xFF}),
 			scope:    env.Scope,
 			wantCode: codes.Unauthenticated,
+			wantErr:  errAuthenticationFailed.Error(),
 		},
 		{
 			name:     "no certificate hash on a mutual TLS connection",
 			envelope: withCertHash(nil),
 			scope:    env.Scope,
 			wantCode: codes.Unauthenticated,
+			wantErr:  errAuthenticationFailed.Error(),
 		},
 		{
 			name:     "scope naming an unknown RPC",
@@ -479,8 +482,9 @@ func TestVerifyEnvelope(t *testing.T) {
 			wantErr:          "signature verification failed",
 		},
 		{
-			// The envelope claims no certificate, but the connection presents one: the token would go unbound.
-			name:               "certificate hash of another connection",
+			// An envelope signed without a certificate binding must not be redeemed over a mutual TLS connection,
+			// where the token would bind to a certificate the signer never named.
+			name:               "certificate hash mismatch",
 			envelope:           parseEnvelopeSignedBy(channelMembers[0]),
 			verificationTime:   signingTime,
 			connectionCertHash: []byte{0xFF},
@@ -547,11 +551,14 @@ func TestResolvePolicyRef(t *testing.T) {
 
 	// The sample channel config's ACLs map peer/Propose to Writers, which the fallback would never pick.
 	require.Equal(t, "/Channel/Application/Writers", resolvePolicyRef(bundle, "peer/Propose"))
-	require.Equal(t, policyReaders, resolvePolicyRef(bundle, peer.Deliver_DeliverFiltered_FullMethodName))
+	require.Equal(
+		t,
+		policies.ChannelApplicationReaders, resolvePolicyRef(bundle, peer.Deliver_DeliverFiltered_FullMethodName),
+	)
 }
 
 // TestAuthAcrossInstances verifies the instances share their state through the database: a nonce one instance
-// issues is redeemed at another, and the token that yields authorizes at the first.
+// issues is consumed at another, and the token that yields authorizes at the first.
 func TestAuthAcrossInstances(t *testing.T) {
 	t.Parallel()
 	env := NewAuthTestEnv(t, &TestEnvParams{Instances: 2})
@@ -599,7 +606,7 @@ func TestAuthChallengeRateLimit(t *testing.T) {
 	}
 	require.Equal(t, codes.ResourceExhausted, grpcerror.GetCode(err))
 
-	// AuthenticateIdentity draws from the same limit, checked before the request is read: an unlimited one
+	// AuthenticateIdentity is limited too, and the limit is checked before the request is read: an unlimited one
 	// would answer this empty request with InvalidArgument instead.
 	for range 10 * limit.Burst {
 		_, err = client.AuthenticateIdentity(t.Context(), &committerpb.AuthenticateIdentityRequest{})

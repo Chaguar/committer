@@ -9,7 +9,7 @@ The Chaguar Committer implements the validation and commit stage of the Chaguar 
 
 ## Architecture at a Glance
 
-The system is built around seven core services connected by gRPC streams and bounded channels:
+The system is built around eight core services connected by gRPC streams and bounded channels:
 
 ```
 Ordering Service

@@ -32,15 +32,15 @@ const (
 // token store under the token's SHA-256. The token itself is never stored, so a read of the store yields
 // nothing a client could present. It - not the opaque token - holds the client's
 // MSP identity, so the identity is re-resolved against the latest configuration on every authorization.
-// A token is valid until its expiry: nothing deletes a record to revoke it.
 type TokenRecord struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// identity is the client's MSP identity. It is carried as the message rather than as marshaled
 	// bytes.
 	Identity *msppb.Identity `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
-	// cert_hash_sha256 is the SHA-256 of the client's TLS certificate the token is bound to.
-	CertHashSha256 []byte `protobuf:"bytes,2,opt,name=cert_hash_sha256,json=certHashSha256,proto3" json:"cert_hash_sha256,omitempty"`
-	// scope is the set of resources the token may reach, as gRPC full-method names. Empty reaches nothing.
+	// tls_cert_hash is the SHA-256 of the client's TLS certificate the token is bound to.
+	TlsCertHash []byte `protobuf:"bytes,2,opt,name=tls_cert_hash,json=tlsCertHash,proto3" json:"tls_cert_hash,omitempty"`
+	// scope is the set of resources the token may reach, as gRPC full-method names. Never empty:
+	// AuthenticateIdentity refuses a request that names no RPC.
 	Scope []string `protobuf:"bytes,3,rep,name=scope,proto3" json:"scope,omitempty"`
 	// expire_time is the time the token expires.
 	ExpireTime    *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
@@ -85,9 +85,9 @@ func (x *TokenRecord) GetIdentity() *msppb.Identity {
 	return nil
 }
 
-func (x *TokenRecord) GetCertHashSha256() []byte {
+func (x *TokenRecord) GetTlsCertHash() []byte {
 	if x != nil {
-		return x.CertHashSha256
+		return x.TlsCertHash
 	}
 	return nil
 }
@@ -110,10 +110,10 @@ var File_api_servicepb_token_record_proto protoreflect.FileDescriptor
 
 const file_api_servicepb_token_record_proto_rawDesc = "" +
 	"\n" +
-	" api/servicepb/token_record.proto\x12\tservicepb\x1a\x13api/msppb/msp.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb7\x01\n" +
+	" api/servicepb/token_record.proto\x12\tservicepb\x1a\x13api/msppb/msp.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb1\x01\n" +
 	"\vTokenRecord\x12+\n" +
-	"\bidentity\x18\x01 \x01(\v2\x0f.msppb.IdentityR\bidentity\x12(\n" +
-	"\x10cert_hash_sha256\x18\x02 \x01(\fR\x0ecertHashSha256\x12\x14\n" +
+	"\bidentity\x18\x01 \x01(\v2\x0f.msppb.IdentityR\bidentity\x12\"\n" +
+	"\rtls_cert_hash\x18\x02 \x01(\fR\vtlsCertHash\x12\x14\n" +
 	"\x05scope\x18\x03 \x03(\tR\x05scope\x12;\n" +
 	"\vexpire_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"expireTimeB,Z*github.com/Chaguar/committer/api/servicepbb\x06proto3"

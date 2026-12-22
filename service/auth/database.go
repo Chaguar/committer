@@ -28,16 +28,16 @@ const (
 	tokensTable = "auth_tokens" //nolint:gosec // The table names are not sensitive information.
 	noncesTable = "auth_nonces"
 
-	sqlInsertToken         = "INSERT INTO " + tokensTable + " (token_hash, record, expires_at) VALUES ($1, $2, $3)"
-	sqlSelectToken         = "SELECT record FROM " + tokensTable + " WHERE token_hash = $1"
-	sqlDeleteExpiredTokens = "DELETE FROM " + tokensTable + " WHERE expires_at < $1"
+	insertTokenSQL         = "INSERT INTO " + tokensTable + " (token_hash, record, expires_at) VALUES ($1, $2, $3)"
+	selectTokenSQL         = "SELECT record FROM " + tokensTable + " WHERE token_hash = $1"
+	deleteExpiredTokensSQL = "DELETE FROM " + tokensTable + " WHERE expires_at < $1"
 
-	sqlInsertNonce         = "INSERT INTO " + noncesTable + " (nonce, expires_at) VALUES ($1, $2)"
-	sqlConsumeNonce        = "DELETE FROM " + noncesTable + " WHERE nonce = $1 AND expires_at >= $2"
-	sqlDeleteExpiredNonces = "DELETE FROM " + noncesTable + " WHERE expires_at < $1"
+	insertNonceSQL         = "INSERT INTO " + noncesTable + " (nonce, expires_at) VALUES ($1, $2)"
+	consumeNonceSQL        = "DELETE FROM " + noncesTable + " WHERE nonce = $1 AND expires_at >= $2"
+	deleteExpiredNoncesSQL = "DELETE FROM " + noncesTable + " WHERE expires_at < $1"
 
-	// randomLength is the size of an issued token or nonce.
-	randomLength = 32
+	// randomByteCount is the number of random bytes behind each token and nonce.
+	randomByteCount = 32
 )
 
 var (
@@ -47,7 +47,7 @@ var (
 
 	// errNonceNotFound is returned when a nonce is unknown, already consumed, or expired. The three are
 	// deliberately indistinguishable to the caller, so a client cannot probe which nonces exist.
-	errNonceNotFound = errors.New("authentication nonce is unknown, already used, or expired")
+	errNonceNotFound = errors.New("authentication nonce is unknown, already consumed, or expired")
 )
 
 // database persists tokens and nonces in the shared state database, so any instance can serve any client.
@@ -68,7 +68,7 @@ func (db *database) insertToken(ctx context.Context, rec *servicepb.TokenRecord)
 	expireUnix := rec.GetExpireTime().AsTime().Unix()
 	return retry.ExecuteWithResult(ctx, db.retry, func() (string, error) {
 		token := base64.RawURLEncoding.EncodeToString(randomBytes())
-		if _, execErr := db.pool.Exec(ctx, sqlInsertToken, hashToken(token), data, expireUnix); execErr != nil {
+		if _, execErr := db.pool.Exec(ctx, insertTokenSQL, hashToken(token), data, expireUnix); execErr != nil {
 			return "", errors.Wrap(execErr, "failed to persist token record")
 		}
 		return token, nil
@@ -78,7 +78,7 @@ func (db *database) insertToken(ctx context.Context, rec *servicepb.TokenRecord)
 // readToken returns the record for a presented token, or errTokenNotFound when it is absent.
 func (db *database) readToken(ctx context.Context, token string) (*servicepb.TokenRecord, error) {
 	records, err := retry.ExecuteWithResult(ctx, db.retry, func() ([][]byte, error) {
-		rows, queryErr := db.pool.Query(ctx, sqlSelectToken, hashToken(token))
+		rows, queryErr := db.pool.Query(ctx, selectTokenSQL, hashToken(token))
 		if queryErr != nil {
 			return nil, errors.Wrap(queryErr, "failed to read token record")
 		}
@@ -103,19 +103,20 @@ func (db *database) readToken(ctx context.Context, token string) (*servicepb.Tok
 func (db *database) insertNonce(ctx context.Context, expireTime time.Time) ([]byte, error) {
 	return retry.ExecuteWithResult(ctx, db.retry, func() ([]byte, error) {
 		nonce := randomBytes()
-		if _, execErr := db.pool.Exec(ctx, sqlInsertNonce, nonce, expireTime.Unix()); execErr != nil {
+		if _, execErr := db.pool.Exec(ctx, insertNonceSQL, nonce, expireTime.Unix()); execErr != nil {
 			return nil, errors.Wrap(execErr, "failed to persist nonce")
 		}
 		return nonce, nil
 	}, puddle.ErrClosedPool)
 }
 
-// consumeNonce redeems a nonce, returning errNonceNotFound unless it was present and unexpired.
+// consumeNonce deletes a nonce so it cannot be used again, returning errNonceNotFound unless it was present and
+// unexpired.
 func (db *database) consumeNonce(ctx context.Context, nonce []byte, now time.Time) error {
-	if len(nonce) != randomLength {
+	if len(nonce) != randomByteCount {
 		return errors.Wrap(errNonceNotFound, "envelope carries no nonce or nonce has wrong length")
 	}
-	consumed, err := db.execRowsAffected(ctx, sqlConsumeNonce, nonce, now.Unix())
+	consumed, err := db.execRowsAffected(ctx, consumeNonceSQL, nonce, now.Unix())
 	if err != nil {
 		return err
 	}
@@ -126,13 +127,13 @@ func (db *database) consumeNonce(ctx context.Context, nonce []byte, now time.Tim
 }
 
 // deleteExpired deletes the token and nonce records that lapsed before now, so neither table grows without
-// bound - clients may well request nonces they never redeem.
+// bound - clients may well request nonces they never consume.
 func (db *database) deleteExpired(ctx context.Context, now time.Time) (deletedTokens, deletedNonces int64, err error) {
-	deletedTokens, err = db.execRowsAffected(ctx, sqlDeleteExpiredTokens, now.Unix())
+	deletedTokens, err = db.execRowsAffected(ctx, deleteExpiredTokensSQL, now.Unix())
 	if err != nil {
 		return 0, 0, err
 	}
-	deletedNonces, err = db.execRowsAffected(ctx, sqlDeleteExpiredNonces, now.Unix())
+	deletedNonces, err = db.execRowsAffected(ctx, deleteExpiredNoncesSQL, now.Unix())
 	return deletedTokens, deletedNonces, err
 }
 
@@ -147,7 +148,7 @@ func (db *database) execRowsAffected(ctx context.Context, sqlStmt string, args .
 }
 
 func randomBytes() []byte {
-	b := make([]byte, randomLength)
+	b := make([]byte, randomByteCount)
 	_, _ = rand.Read(b) // Never fails: crypto/rand crashes the program rather than return an error.
 	return b
 }

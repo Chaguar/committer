@@ -9,12 +9,10 @@ package auth
 import (
 	"github.com/Chaguar/common/api/msppb"
 	"github.com/Chaguar/common/common/channelconfig"
+	"github.com/Chaguar/common/common/policies"
 	"github.com/Chaguar/common/msp"
 	"github.com/cockroachdb/errors"
 )
-
-// policyReaders is the policy governing every resource the channel configuration's ACLs do not name.
-const policyReaders = "/Channel/Application/Readers"
 
 // evaluateResourcePolicy re-resolves the record's identity against the latest bundle, which is what makes
 // a removed organization or rotated MSP take effect at the next config refresh, then evaluates the policy.
@@ -23,7 +21,7 @@ func evaluateResourcePolicy(
 ) error {
 	identity, err := bundle.MSPManager().DeserializeIdentity(clientIdentity)
 	if err != nil {
-		return errors.Wrap(err, "identity is no longer valid under the current configuration")
+		return errors.Wrap(err, "failed to deserialize identity under the current configuration")
 	}
 	if err = identity.Validate(); err != nil {
 		return errors.Wrap(err, "identity is not valid under the current configuration")
@@ -48,5 +46,5 @@ func resolvePolicyRef(bundle *channelconfig.Bundle, resource string) string {
 			return ref
 		}
 	}
-	return policyReaders
+	return policies.ChannelApplicationReaders
 }

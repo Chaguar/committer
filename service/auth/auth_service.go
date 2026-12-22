@@ -51,10 +51,10 @@ type (
 
 		config  *Config
 		metrics *perfMetrics
-		// challenges throttles the two RPCs reachable without a token. Nil when the limit is disabled.
-		challenges  *rate.Limiter
-		ready       *channel.Ready
-		healthcheck *health.Server
+		// challengeLimiter throttles the two RPCs reachable without a token. Nil when the limit is disabled.
+		challengeLimiter *rate.Limiter
+		ready            *channel.Ready
+		healthcheck      *health.Server
 
 		// db and configProvider are set by Run, which opens the database pool they read from.
 		db             *database
@@ -86,8 +86,11 @@ var (
 	// errUnknownScope is returned when a requested scope names an RPC the resource servers do not protect.
 	errUnknownScope = errors.New("requested scope names an unknown RPC")
 	// errEmptyScope is returned when a requested scope names no RPC: such a token could reach nothing, so it is
-	// refused before the nonce is spent.
+	// refused before the nonce is consumed.
 	errEmptyScope = errors.New("requested scope names no RPC")
+	// errAuthenticationFailed is returned when an envelope fails parsing or verification. The reason is only logged
+	// at debug, so a client cannot learn which check its envelope failed.
+	errAuthenticationFailed = errors.New("authentication failed")
 	// errRateLimited is returned when a challenge RPC arrives after its rate limit is spent. It is created once
 	// because refusals are the flood path, where a new error per call would capture a stack trace every time.
 	errRateLimited = errors.New("rate limit exceeded")
@@ -117,11 +120,11 @@ func NewAuthService(config *Config) (*Service, error) {
 	}
 
 	return &Service{
-		config:      config,
-		metrics:     newAuthServiceMetrics(),
-		challenges:  serve.NewRateLimiter(&config.ChallengeRateLimit),
-		ready:       channel.NewReady(),
-		healthcheck: serve.DefaultHealthCheckService(),
+		config:           config,
+		metrics:          newAuthServiceMetrics(),
+		challengeLimiter: serve.NewRateLimiter(&config.ChallengeRateLimit),
+		ready:            channel.NewReady(),
+		healthcheck:      serve.DefaultHealthCheckService(),
 	}, nil
 }
 
@@ -148,9 +151,7 @@ func (s *Service) Run(ctx context.Context) error {
 
 	g, gCtx := errgroup.WithContext(ctx)
 	g.Go(func() error { return s.configProvider.run(gCtx, s.config.ConfigRefreshInterval) })
-	g.Go(func() error {
-		return s.sweepExpiredRecords(gCtx)
-	})
+	g.Go(func() error { return s.sweepExpiredRecords(gCtx) })
 
 	s.ready.SignalReady()
 	defer s.ready.Reset()
@@ -182,7 +183,10 @@ func (s *Service) IssueNonce(
 	expireTime := time.Now().Add(s.config.NonceTTL)
 	nonce, err := s.db.insertNonce(ctx, expireTime)
 	if err != nil {
-		logger.Errorf("Failed to persist nonce: %+v", err)
+		if ctx.Err() != nil {
+			return nil, grpcerror.WrapCancelled(ctx.Err())
+		}
+		logger.Errorf("Failed to issue a nonce: %+v", err)
 		return nil, grpcerror.WrapInternalError(errors.New("failed to issue a nonce"))
 	}
 	return &committerpb.IssueNonceResponse{
@@ -215,25 +219,28 @@ func (s *Service) AuthenticateIdentity(
 	parsed, err := parseSignedEnvelope(req.GetSignedEnvelope())
 	if err != nil {
 		logger.Debugf("Envelope parsing failed: %v", err)
-		return nil, grpcerror.WrapUnauthenticated(errors.New("authentication failed"))
+		return nil, grpcerror.WrapUnauthenticated(errAuthenticationFailed)
 	}
 
-	// Redeem before verifying the signature: redeeming first stops a replayer from making
+	// Consume the nonce before verifying the signature: consuming it first stops a replayer from making
 	// the service repeat the expensive signature check.
 	err = s.db.consumeNonce(ctx, parsed.nonce, now)
 	switch {
 	case errors.Is(err, errNonceNotFound):
 		return nil, grpcerror.WrapUnauthenticated(fmt.Errorf("authentication failed: %w", err))
 	case err != nil:
-		logger.Errorf("Failed to redeem nonce: %+v", err)
-		return nil, grpcerror.WrapInternalError(errors.New("failed to redeem the nonce"))
+		if ctx.Err() != nil {
+			return nil, grpcerror.WrapCancelled(ctx.Err())
+		}
+		logger.Errorf("Failed to consume the nonce: %+v", err)
+		return nil, grpcerror.WrapInternalError(errors.New("failed to consume the nonce"))
 	}
 
 	certHash := util.ExtractCertificateHashFromContext(ctx)
 	identityExpiresAt, err := s.verifyEnvelope(parsed, bundle, certHash, now)
 	if err != nil {
 		logger.Debugf("Envelope verification failed: %v", err)
-		return nil, grpcerror.WrapUnauthenticated(errors.New("authentication failed"))
+		return nil, grpcerror.WrapUnauthenticated(errAuthenticationFailed)
 	}
 
 	expireTime := now.Add(s.config.TokenTTL)
@@ -241,14 +248,17 @@ func (s *Service) AuthenticateIdentity(
 		expireTime = identityExpiresAt // A token never outlives the identity it stands for.
 	}
 	rec := &servicepb.TokenRecord{
-		Identity:       parsed.signedData.Identity,
-		CertHashSha256: certHash,
-		Scope:          scope,
-		ExpireTime:     timestamppb.New(expireTime),
+		Identity:    parsed.signedData.Identity,
+		TlsCertHash: certHash,
+		Scope:       scope,
+		ExpireTime:  timestamppb.New(expireTime),
 	}
 	token, err := s.db.insertToken(ctx, rec)
 	if err != nil {
-		logger.Errorf("Failed to persist token record: %+v", err)
+		if ctx.Err() != nil {
+			return nil, grpcerror.WrapCancelled(ctx.Err())
+		}
+		logger.Errorf("Failed to issue a token: %+v", err)
 		return nil, grpcerror.WrapInternalError(errors.New("failed to issue a token"))
 	}
 
@@ -259,8 +269,8 @@ func (s *Service) AuthenticateIdentity(
 }
 
 // AuthorizeIdentity resolves a token, checks its expiry, binding and scope, and evaluates the resource policy
-// against its identity. A resource server calls it per RPC and, for a stream, whenever its cached decision
-// lapses, so expiry and configuration changes both take effect.
+// against its identity. Once ACL enforcement is implemented, a resource server will call it per RPC and, for a
+// stream, whenever its cached decision lapses, so expiry and configuration changes both take effect.
 func (s *Service) AuthorizeIdentity(
 	ctx context.Context, req *committerpb.AuthorizeIdentityRequest,
 ) (*committerpb.AuthorizeIdentityResponse, error) {
@@ -274,7 +284,10 @@ func (s *Service) AuthorizeIdentity(
 	case errors.Is(err, errTokenNotFound):
 		return nil, grpcerror.WrapUnauthenticated(fmt.Errorf("authorization failed: %w", err))
 	case err != nil:
-		logger.Errorf("Failed to read token record: %+v", err)
+		if ctx.Err() != nil {
+			return nil, grpcerror.WrapCancelled(ctx.Err())
+		}
+		logger.Errorf("Failed to read the token record: %+v", err)
 		return nil, grpcerror.WrapInternalError(errors.New("failed to read the token record"))
 	}
 	if !time.Now().Before(tokenRecord.GetExpireTime().AsTime()) {
@@ -283,7 +296,7 @@ func (s *Service) AuthorizeIdentity(
 
 	// The certificate presented at the resource server must match the one the token was bound to, so
 	// a leaked token cannot be replayed from a different connection.
-	if !bytes.Equal(tokenRecord.GetCertHashSha256(), req.GetTlsCertHash()) {
+	if !bytes.Equal(tokenRecord.GetTlsCertHash(), req.GetTlsCertHash()) {
 		return nil, grpcerror.WrapUnauthenticated(errors.New("token is not bound to this certificate"))
 	}
 
@@ -324,14 +337,14 @@ func (s *Service) sweepExpiredRecords(ctx context.Context) error {
 }
 
 func (s *Service) allowChallenge() error {
-	if s.challenges == nil || s.challenges.Allow() {
+	if s.challengeLimiter == nil || s.challengeLimiter.Allow() {
 		return nil
 	}
 	return errRateLimited
 }
 
 // verifyEnvelope checks scoping, freshness, certificate binding, MSP resolution, expiry and the signature, then
-// returns when the identity expires (zero if it never does). Redeeming the nonce stays in AuthenticateIdentity:
+// returns when the identity expires (zero if it never does). Consuming the nonce stays in AuthenticateIdentity:
 // it is the one stateful step.
 func (s *Service) verifyEnvelope(
 	parsed *parsedEnvelope, bundle *channelconfig.Bundle, certHash []byte, now time.Time,

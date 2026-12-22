@@ -434,7 +434,7 @@ never leak a raw internal error (stack traces must not cross the wire). Availabl
 `WrapCancelled`, `WrapFailedPrecondition`, `WrapUnimplemented`, `WrapNotFound`, `WrapUnavailable`,
 `WrapUnauthenticated`, `WrapPermissionDenied`, `WrapResourceExhaustedOrCancelled(ctx, err)`,
 `WrapWithContext(err, ctx)`. Map sentinels
-to codes with an `errors.Is` chain (`service/query/query_service.go:382`).
+to codes with an `errors.Is` chain (`service/query/query_service.go:364`).
 
 **Sentinel errors:** declare `var ErrXxx = errors.New("...")` with a doc comment in a
 `var (...)` block; compare with `errors.Is`, never `==` (the `errname` linter enforces the

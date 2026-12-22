@@ -19,7 +19,6 @@ import (
 	"github.com/hyperledger/fabric-lib-go/bccsp/factory"
 	"github.com/jackc/puddle/v2"
 
-	"github.com/Chaguar/committer/utils/monitoring/promutil"
 	"github.com/Chaguar/committer/utils/statedb"
 )
 
@@ -45,7 +44,7 @@ func (p *configProvider) run(ctx context.Context, interval time.Duration) error 
 		if err := p.refresh(ctx); err != nil {
 			logger.Errorf("Channel-configuration refresh failed: %+v", err)
 		} else {
-			promutil.SetGauge(p.metrics.configLastRefresh, int(time.Now().Unix()))
+			p.metrics.configLastRefresh.SetToCurrentTime()
 		}
 
 		select {
@@ -74,10 +73,10 @@ func (p *configProvider) refresh(ctx context.Context) error {
 		return errors.Wrap(err, "failed to build channel configuration bundle")
 	}
 
-	sequence := bundle.ConfigtxValidator().Sequence()
 	p.bundle.Store(bundle)
 	p.tracker.Accept(configTX)
-	logger.Infof("Loaded channel configuration version %d (sequence %d)", configTX.GetVersion(), sequence)
+	logger.Infof("Loaded channel configuration version %d (sequence %d)",
+		configTX.GetVersion(), bundle.ConfigtxValidator().Sequence())
 	return nil
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
 	"github.com/cockroachdb/errors"
+	"github.com/yugabyte/pgx/v5"
 	"github.com/yugabyte/pgx/v5/pgxpool"
 )
 
@@ -53,17 +54,11 @@ func (t *ConfigVersionTracker) Accept(configTX *applicationpb.ConfigTransaction)
 // ReadConfigTransaction reads the latest committed channel-configuration transaction, returning a nil
 // envelope - not an error - during bootstrap. Shared, so no two readers disagree on the authoritative row.
 func ReadConfigTransaction(ctx context.Context, pool *pgxpool.Pool) (*applicationpb.ConfigTransaction, error) {
-	rows, err := pool.Query(ctx, selectConfigTransaction, []byte(committerpb.ConfigKey))
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to query the config transaction")
-	}
-	defer rows.Close()
-
 	configTX := &applicationpb.ConfigTransaction{}
-	if rows.Next() {
-		if err = rows.Scan(&configTX.Envelope, &configTX.Version); err != nil {
-			return nil, errors.Wrap(err, "failed to scan the config transaction")
-		}
+	err := pool.QueryRow(ctx, selectConfigTransaction, []byte(committerpb.ConfigKey)).
+		Scan(&configTX.Envelope, &configTX.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return configTX, nil
 	}
-	return configTX, errors.Wrap(rows.Err(), "failed while reading the config transaction")
+	return configTX, errors.Wrap(err, "failed to read the config transaction")
 }

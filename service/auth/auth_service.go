@@ -55,8 +55,6 @@ type (
 		challenges  *rate.Limiter
 		ready       *channel.Ready
 		healthcheck *health.Server
-		// protectedRPCs are the gRPC full-method names a token's scope may name.
-		protectedRPCs map[string]bool
 
 		// db and configProvider are set by Run, which opens the database pool they read from.
 		db             *database
@@ -90,7 +88,27 @@ var (
 	// errEmptyScope is returned when a requested scope names no RPC: such a token could reach nothing, so it is
 	// refused before the nonce is spent.
 	errEmptyScope = errors.New("requested scope names no RPC")
+	// errRateLimited is returned when a challenge RPC arrives after its rate limit is spent. It is created once
+	// because refusals are the flood path, where a new error per call would capture a stack trace every time.
+	errRateLimited = errors.New("rate limit exceeded")
 )
+
+// protectedRPCs are the gRPC full-method names of the services the resource servers protect, read from their
+// generated descriptors: the only names a token's scope may list.
+var protectedRPCs = func() map[string]bool {
+	protected := make(map[string]bool)
+	for _, desc := range []*grpc.ServiceDesc{
+		&committerpb.QueryService_ServiceDesc, &committerpb.SidecarService_ServiceDesc, &peer.Deliver_ServiceDesc,
+	} {
+		for _, m := range desc.Methods {
+			protected[fmt.Sprintf("/%s/%s", desc.ServiceName, m.MethodName)] = true
+		}
+		for _, st := range desc.Streams {
+			protected[fmt.Sprintf("/%s/%s", desc.ServiceName, st.StreamName)] = true
+		}
+	}
+	return protected
+}()
 
 // NewAuthService creates a new AuthService from a configuration.
 func NewAuthService(config *Config) (*Service, error) {
@@ -99,12 +117,11 @@ func NewAuthService(config *Config) (*Service, error) {
 	}
 
 	return &Service{
-		config:        config,
-		metrics:       newAuthServiceMetrics(),
-		challenges:    serve.NewRateLimiter(&config.ChallengeRateLimit),
-		ready:         channel.NewReady(),
-		healthcheck:   serve.DefaultHealthCheckService(),
-		protectedRPCs: protectedRPCs(),
+		config:      config,
+		metrics:     newAuthServiceMetrics(),
+		challenges:  serve.NewRateLimiter(&config.ChallengeRateLimit),
+		ready:       channel.NewReady(),
+		healthcheck: serve.DefaultHealthCheckService(),
 	}, nil
 }
 
@@ -130,11 +147,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 
 	g, gCtx := errgroup.WithContext(ctx)
-	g.Go(func() error {
-		return s.configProvider.run(
-			gCtx, s.config.ConfigRefreshInterval,
-		)
-	})
+	g.Go(func() error { return s.configProvider.run(gCtx, s.config.ConfigRefreshInterval) })
 	g.Go(func() error {
 		return s.sweepExpiredRecords(gCtx)
 	})
@@ -193,7 +206,7 @@ func (s *Service) AuthenticateIdentity(
 	if req.GetSignedEnvelope() == nil {
 		return nil, grpcerror.WrapInvalidArgument(errNoEnvelope)
 	}
-	scope, err := normalizeScope(req.GetRequestedScope(), s.protectedRPCs)
+	scope, err := normalizeScope(req.GetRequestedScope())
 	if err != nil {
 		return nil, grpcerror.WrapInvalidArgument(err)
 	}
@@ -201,7 +214,8 @@ func (s *Service) AuthenticateIdentity(
 	now := time.Now()
 	parsed, err := parseSignedEnvelope(req.GetSignedEnvelope())
 	if err != nil {
-		return nil, grpcerror.WrapUnauthenticated(fmt.Errorf("authentication failed: %w", err))
+		logger.Debugf("Envelope parsing failed: %v", err)
+		return nil, grpcerror.WrapUnauthenticated(errors.New("authentication failed"))
 	}
 
 	// Redeem before verifying the signature: redeeming first stops a replayer from making
@@ -273,7 +287,6 @@ func (s *Service) AuthorizeIdentity(
 		return nil, grpcerror.WrapUnauthenticated(errors.New("token is not bound to this certificate"))
 	}
 
-	// A token reaches only the methods its scope names.
 	if !slices.Contains(tokenRecord.GetScope(), req.GetResource()) {
 		return nil, grpcerror.WrapPermissionDenied(
 			errors.Newf("resource %s is outside the token scope", req.GetResource()),
@@ -282,7 +295,7 @@ func (s *Service) AuthorizeIdentity(
 
 	if err = evaluateResourcePolicy(bundle, req.GetResource(), tokenRecord.GetIdentity()); err != nil {
 		logger.Debugf("Authorization denied for [%s]: %v", req.GetResource(), err)
-		return nil, grpcerror.WrapPermissionDenied(err)
+		return nil, grpcerror.WrapPermissionDenied(errors.New("identity is not authorized for this resource"))
 	}
 
 	return &committerpb.AuthorizeIdentityResponse{
@@ -304,7 +317,7 @@ func (s *Service) sweepExpiredRecords(ctx context.Context) error {
 			if err != nil {
 				logger.Errorf("Sweeping expired records failed: %+v", err)
 			} else if deletedTokens+deletedNonces > 0 {
-				logger.Infof("Swept %d expired tokens and %d expired nonces", deletedTokens, deletedNonces)
+				logger.Debugf("Swept %d expired tokens and %d expired nonces", deletedTokens, deletedNonces)
 			}
 		}
 	}
@@ -314,7 +327,7 @@ func (s *Service) allowChallenge() error {
 	if s.challenges == nil || s.challenges.Allow() {
 		return nil
 	}
-	return errors.New("rate limit exceeded")
+	return errRateLimited
 }
 
 // verifyEnvelope checks scoping, freshness, certificate binding, MSP resolution, expiry and the signature, then
@@ -412,14 +425,14 @@ func validateTimestamp(ts *timestamppb.Timestamp, window time.Duration, now time
 
 // normalizeScope trims and de-duplicates a requested scope of gRPC full-method names, refusing an empty scope
 // and any entry that is not a protected RPC.
-func normalizeScope(requested []string, protected map[string]bool) ([]string, error) {
+func normalizeScope(requested []string) ([]string, error) {
 	var normalized []string
 	for _, entry := range requested {
 		entry = strings.TrimSpace(entry)
 		if entry == "" || slices.Contains(normalized, entry) {
 			continue
 		}
-		if !protected[entry] {
+		if !protectedRPCs[entry] {
 			return nil, errors.Wrapf(errUnknownScope, "%q", entry)
 		}
 		normalized = append(normalized, entry)
@@ -428,21 +441,4 @@ func normalizeScope(requested []string, protected map[string]bool) ([]string, er
 		return nil, errEmptyScope
 	}
 	return normalized, nil
-}
-
-// protectedRPCs returns the gRPC full-method names of the services the resource servers protect, read from
-// their generated descriptors: the only names a token's scope may list.
-func protectedRPCs() map[string]bool {
-	protected := make(map[string]bool)
-	for _, desc := range []*grpc.ServiceDesc{
-		&committerpb.QueryService_ServiceDesc, &committerpb.SidecarService_ServiceDesc, &peer.Deliver_ServiceDesc,
-	} {
-		for _, m := range desc.Methods {
-			protected[fmt.Sprintf("/%s/%s", desc.ServiceName, m.MethodName)] = true
-		}
-		for _, st := range desc.Streams {
-			protected[fmt.Sprintf("/%s/%s", desc.ServiceName, st.StreamName)] = true
-		}
-	}
-	return protected
 }

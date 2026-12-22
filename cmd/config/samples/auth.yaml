@@ -57,7 +57,7 @@ monitoring:
 startup-timeout: 5m
 
 # Database connection configuration. The auth service reads the committed channel configuration
-# from the state database (the same one the committer uses) and persists issued token records there.
+# from the state database (the same one the committer uses) and persists its token and nonce records there.
 database:
   # List of database endpoints to connect to. Format: host:port for each endpoint.
   endpoints:

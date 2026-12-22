@@ -56,8 +56,8 @@ Only the persisted `TokenRecord` is internal, in `api/servicepb`.
 Every non-authorized outcome is a gRPC status error:
 `Unauthenticated` (invalid/expired/unknown token or certificate mismatch, or a failed authentication),
 `PermissionDenied` (scope or policy denial), `InvalidArgument` (no signed envelope, or a scope that is empty or names an unknown RPC), `ResourceExhausted`
-(the challenge rate limit), `Unavailable` (before the configuration is loaded, or AuthService
-unreachable), or `Internal` (a token or nonce operation fails).
+(the challenge rate limit), `Unavailable` (authentication or authorization before the configuration is
+loaded, or AuthService unreachable), or `Internal` (a token or nonce operation fails).
 
 ## Replay protection: the nonce challenge
 
@@ -73,7 +73,7 @@ makes the guarantee atomic even when two redemptions race, and even across insta
 
 Nonces are held in the shared state database (`auth_nonces`), not in one instance's memory, because a
 client behind a load balancer has no guarantee its `IssueNonce` and `AuthenticateIdentity` calls reach the same
-instance. Unredeemed nonces are swept on the same tick as expired tokens.
+instance. Expired nonces are swept on the same tick as expired tokens.
 
 This is what makes a captured envelope worthless rather than merely short-lived: the freshness window
 and the certificate binding remain as defence in depth, but replay is closed by the nonce itself.
@@ -161,5 +161,6 @@ the section names none (`policy.go`).
   resources and meaning "denied entirely" on the rest is a poor primitive, and the obvious
   implementation fails open, since a request naming no namespaces means *every* namespace. See the RFC's
   "Future work: namespace scoping".
-- **Bootstrap.** Until the first configuration block is committed and observed, the `AuthService`
-  returns `Unavailable`; protected APIs reject calls until enforcement becomes active.
+- **Bootstrap.** Until the first configuration block is committed and observed, `AuthenticateIdentity` and
+  `AuthorizeIdentity` return `Unavailable` (`IssueNonce` still answers); protected APIs reject calls until
+  enforcement becomes active.

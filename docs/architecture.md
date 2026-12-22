@@ -15,11 +15,11 @@ SPDX-License-Identifier: Apache-2.0
 
 ## 1. Overview
 
-The Chaguar Committer is built around seven core services, each designed with specific responsibilities in the transaction processing pipeline. The services are categorized into stateful and stateless components, with careful consideration given to scalability and fault tolerance.
+The Chaguar Committer is built around eight core services, each designed with specific responsibilities in the transaction processing pipeline. The services are categorized into stateful and stateless components, with careful consideration given to scalability and fault tolerance.
 
-These seven services are: **Sidecar**, **Coordinator**, **Verifier**, **Validator-Committer (VC)**, **Query Service**, **Snapshot Hasher**, and **Database Cluster**.
+These eight services are: **Sidecar**, **Coordinator**, **Verifier**, **Validator-Committer (VC)**, **Query Service**, **Snapshot Hasher**, **Auth Service**, and **Database Cluster**.
 
-The architecture achieves high throughput through a sophisticated pipelined design that enables parallel processing of conflict-free transactions while maintaining deterministic outcomes and strong consistency guarantees. Each service plays a specific role: the Sidecar acts as the entry point for blocks from the Ordering Service, the Coordinator orchestrates the validation flow using dependency graph analysis, Verifier services perform parallel signature verification, Validator-Committer (VC) services execute final MVCC validation and commit operations against the database, the Query Service provides read-only access to the committed world state for clients and endorsers, and the Snapshot Hasher hashes state snapshots off the commit path.
+The architecture achieves high throughput through a sophisticated pipelined design that enables parallel processing of conflict-free transactions while maintaining deterministic outcomes and strong consistency guarantees. Each service plays a specific role: the Sidecar acts as the entry point for blocks from the Ordering Service, the Coordinator orchestrates the validation flow using dependency graph analysis, Verifier services perform parallel signature verification, Validator-Committer (VC) services execute final MVCC validation and commit operations against the database, the Query Service provides read-only access to the committed world state for clients and endorsers, the Snapshot Hasher hashes state snapshots off the commit path, and the Auth Service authenticates clients and issues the tokens the Query Service and Sidecar will check on each RPC (enforced from #845).
 
 ## 2. Architecture Diagram
 

@@ -136,7 +136,7 @@ func NewAuthClientTestEnv(
 			ChannelID:   channelID,
 			TLSCertHash: certHash,
 			// maps.Keys yields an iterator in random order; sorting makes it a slice that is the same every run.
-			Scope: slices.Sorted(maps.Keys(protectedRPCs())),
+			Scope: slices.Sorted(maps.Keys(protectedRPCs)),
 		},
 		Config: config,
 	}

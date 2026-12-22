@@ -559,13 +559,9 @@ func (d *database) readNamespacePolicies(ctx context.Context) (*applicationpb.Na
 }
 
 func (d *database) readConfigTX(ctx context.Context) (*applicationpb.ConfigTransaction, error) {
-	configTX, err := retry.ExecuteWithResult(ctx, d.retryProfile, func() (*applicationpb.ConfigTransaction, error) {
+	return retry.ExecuteWithResult(ctx, d.retryProfile, func() (*applicationpb.ConfigTransaction, error) {
 		return statedb.ReadConfigTransaction(ctx, d.pool)
 	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to read the config transaction: %w", err)
-	}
-	return configTX, nil
 }
 
 func retryQueryAndReadArrayResult[T any](

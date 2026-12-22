@@ -24,7 +24,7 @@ import (
 type (
 	// NsVerifier verifies a given namespace.
 	NsVerifier struct {
-		verifier
+		impl verifier
 	}
 
 	// verifier evaluates signatures and supports updating the identities.
@@ -78,13 +78,13 @@ func NewNsVerifierFromMsp(mspRule []byte, idDeserializer msp.IdentityDeserialize
 	if err != nil {
 		return nil, err
 	}
-	return &NsVerifier{verifier: v}, nil
+	return &NsVerifier{impl: v}, nil
 }
 
 // NewNsVerifierFromChannelPolicy creates a new namespace verifier from a pre-resolved channel policy
 // (e.g., LifecycleEndorsement).
 func NewNsVerifierFromChannelPolicy(p policies.Policy) *NsVerifier {
-	return &NsVerifier{verifier: &channelPolicyVerifier{Policy: p}}
+	return &NsVerifier{impl: &channelPolicyVerifier{Policy: p}}
 }
 
 // NewNsVerifierFromKey creates a new namespace verifier from a raw key and scheme.
@@ -102,11 +102,17 @@ func NewNsVerifierFromKey(scheme Scheme, key []byte) (*NsVerifier, error) {
 		dv, err = newBLSVerifier(key)
 		v = &keyVerifier{digestVerifier: dv}
 	case Eddsa:
-		v = &keyVerifier{digestVerifier: &edDSAVerifier{PublicKey: key}}
+		dv, err = newEdDSAVerifier(key)
+		if err != nil {
+			return nil, err
+		}
+		v = &keyVerifier{digestVerifier: dv}
+	case Mldsa:
+		v, err = newMLDSAVerifier(key)
 	default:
 		return nil, errors.Newf("scheme '%v' not supported", scheme)
 	}
-	return &NsVerifier{verifier: v}, err
+	return &NsVerifier{impl: v}, err
 }
 
 // VerifyNs verifies a transaction's namespace signature.
@@ -114,7 +120,7 @@ func (v *NsVerifier) VerifyNs(txID string, tx *applicationpb.Tx, nsIndex int) er
 	if nsIndex < 0 || nsIndex >= len(tx.Namespaces) || nsIndex >= len(tx.Endorsements) {
 		return errors.New("namespace index out of range")
 	}
-	if v.verifier == nil {
+	if v.impl == nil {
 		return nil
 	}
 
@@ -122,7 +128,15 @@ func (v *NsVerifier) VerifyNs(txID string, tx *applicationpb.Tx, nsIndex int) er
 	if err != nil {
 		return err
 	}
-	return v.Verify(data, tx.Endorsements[nsIndex].EndorsementsWithIdentity)
+	return v.impl.Verify(data, tx.Endorsements[nsIndex].EndorsementsWithIdentity)
+}
+
+// UpdateIdentities refreshes the underlying verifier, if the policy has one.
+func (v *NsVerifier) UpdateIdentities(idDeserializer msp.IdentityDeserializer) error {
+	if v.impl == nil {
+		return nil
+	}
+	return v.impl.UpdateIdentities(idDeserializer)
 }
 
 // UpdateIdentities is nop for keyVerifier.

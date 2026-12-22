@@ -74,9 +74,12 @@ preferred_not_equal_style = c_style
 
 [sqlfluff:templater:placeholder]
 param_regex = \$\{(?P<param_name>[\w_]+)\}
-# SQL templates use Go embed + strings.ReplaceAll at runtime (see service/vc/dbinit.go).
+# SQL templates use Go embed + strings.ReplaceAll at runtime (see utils/statedb/dbinit.go).
 # These placeholder values produce valid PostgreSQL so sqlfluff can parse and lint the templates.
 NAMESPACE_ID = placeholder_namespace
+VALIDATE_READS_FUNCTION = val_ns_placeholder_namespace
+INSERT_STATES_FUNCTION = ins_ns_placeholder_namespace
+UPDATE_STATES_FUNCTION = upd_ns_placeholder_namespace
 # Empty: strips YugabyteDB-specific "SPLIT INTO N TABLETS" clause, leaving standard PostgreSQL.
 SPLIT_INTO_TABLETS =
 

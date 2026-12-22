@@ -14,7 +14,9 @@ import (
 	"github.com/Chaguar/common/api/committerpb"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Chaguar/committer/api/servicepb"
 	"github.com/Chaguar/committer/integration/runner"
+	"github.com/Chaguar/committer/utils/testsig"
 )
 
 func TestLiveCommittedWriteVersions(t *testing.T) {
@@ -73,9 +75,18 @@ func TestLiveCommittedWriteVersions(t *testing.T) {
 
 	// Step 4: Reject invalid signatures without changing writes or reporting versions.
 	t.Log("Step 4: Reject invalid signatures without changing writes or reporting versions.")
-	c.MakeAndSendTransactionsToOrderer(t, [][]*applicationpb.TxNamespace{{
-		{NsId: "1", BlindWrites: []*applicationpb.Write{{Key: []byte("bw"), Value: []byte("bad-signature")}}},
-	}}, []committerpb.Status{committerpb.Status_ABORTED_SIGNATURE_INVALID})
+	invalidTx := c.TxBuilder.MakeTx(&applicationpb.Tx{
+		Namespaces: []*applicationpb.TxNamespace{{
+			NsId:        "1",
+			BlindWrites: []*applicationpb.Write{{Key: []byte("bw"), Value: []byte("bad-signature")}},
+		}},
+		Endorsements: testsig.CreateEndorsementsForThresholdRule([]byte("dummy")),
+	})
+	c.SendTransactionsToOrderer(
+		t,
+		[]*servicepb.LoadGenTx{invalidTx},
+		[]committerpb.Status{committerpb.Status_ABORTED_SIGNATURE_INVALID},
+	)
 
 	require.Empty(t, c.LastStreamBlockEvent.Events[0].CommittedWriteVersions)
 	require.Equal(t, before, c.DBEnv.FetchKeys(t, "1", [][]byte{[]byte("rw"), []byte("bw")}))

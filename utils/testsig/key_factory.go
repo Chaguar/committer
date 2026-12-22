@@ -10,6 +10,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha3"
 	"crypto/x509"
@@ -39,6 +40,8 @@ func NewKeyPair(scheme signature.Scheme) (signature.PrivateKey, signature.Public
 		return blsNewKeyPair()
 	case signature.Eddsa:
 		return eddsaNewKeyPair()
+	case signature.Mldsa:
+		return mldsaNewKeyPair()
 	default:
 		return []byte{}, []byte{}
 	}
@@ -54,9 +57,34 @@ func NewKeyPairWithSeed(scheme signature.Scheme, seed int64) (signature.PrivateK
 		return blsNewKeyPairWithSeed(seed)
 	case signature.Eddsa:
 		return eddsaNewKeyPairWithSeed(seed)
+	case signature.Mldsa:
+		return mldsaNewKeyPairWithSeed(seed)
 	default:
 		return []byte{}, []byte{}
 	}
+}
+
+func mldsaNewKeyPair() (signature.PrivateKey, signature.PublicKey) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	utils.Must(err)
+	return serializeMLDSAKeyPair(key)
+}
+
+func mldsaNewKeyPairWithSeed(seed int64) (signature.PrivateKey, signature.PublicKey) {
+	seedBits := uint64(seed) //nolint:gosec // Preserve the seed bit pattern.
+	material := binary.BigEndian.AppendUint64([]byte(signature.Mldsa), seedBits)
+	seedBytes := sha3.Sum256(material)
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seedBytes[:])
+	utils.Must(err)
+	return serializeMLDSAKeyPair(key)
+}
+
+func serializeMLDSAKeyPair(key *mldsa.PrivateKey) (signature.PrivateKey, signature.PublicKey) {
+	privateKey, err := x509.MarshalPKCS8PrivateKey(key)
+	utils.Must(err)
+	publicKey, err := x509.MarshalPKIXPublicKey(key.PublicKey())
+	utils.Must(err)
+	return privateKey, publicKey
 }
 
 func eddsaNewKeyPair() (signature.PrivateKey, signature.PublicKey) {

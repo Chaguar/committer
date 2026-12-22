@@ -451,25 +451,33 @@ func appendMissingBlock(
 		return err
 	}
 
-	txIDs := make([]string, len(mappedBlock.block.Txs))
-	expectedHeight := make([]*committerpb.TxRef, len(mappedBlock.block.Txs))
-	for i, tx := range mappedBlock.block.Txs {
-		txIDs[i] = tx.Ref.TxId
-		expectedHeight[i] = tx.Ref
+	withStatus := mappedBlock.withStatus
+	// The per-position mapping includes stored rejections and the separately submitted snapshot.
+	pending := withStatus.pendingCount.Load()
+	txIDs := make([]string, 0, pending)
+	expectedHeight := make([]*committerpb.TxRef, 0, pending)
+	for i, tx := range withStatus.txs {
+		// Mapping fills statuses here only when they cannot be stored for this position.
+		if withStatus.txStatus[i] != statusNotYetValidated {
+			continue
+		}
+		txIDs = append(txIDs, tx.Ref.TxId)
+		expectedHeight = append(expectedHeight, tx.Ref)
 	}
 
-	txsStatus, err := client.GetTransactionsStatus(ctx, &committerpb.TxIDsBatch{TxIds: txIDs})
-	if err != nil {
-		return logAndWrapCoordinatorError(err, "failed to get transaction status from coordinator")
+	// VC rejects an empty status query.
+	if len(txIDs) > 0 {
+		txsStatus, err := client.GetTransactionsStatus(ctx, &committerpb.TxIDsBatch{TxIds: txIDs})
+		if err != nil {
+			return logAndWrapCoordinatorError(err, "failed to get transaction status from coordinator")
+		}
+		if err := fillStatuses(withStatus.txStatus, txsStatus.TxResult, expectedHeight); err != nil {
+			return err
+		}
 	}
+	withStatus.setStatusMetadataInBlock()
 
-	if err := fillStatuses(mappedBlock.withStatus.txStatus, txsStatus.TxResult, expectedHeight); err != nil {
-		return err
-	}
-
-	mappedBlock.withStatus.setStatusMetadataInBlock()
-
-	if !committedBlocks.Write(mappedBlock.withStatus.block) {
+	if !committedBlocks.Write(withStatus.block) {
 		return errors.New("context ended")
 	}
 	return nil

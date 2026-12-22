@@ -8,10 +8,12 @@ package testsig
 
 import (
 	"crypto/ecdsa"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/cockroachdb/errors"
 
@@ -74,19 +76,29 @@ func ParseSigningKey(keyContent []byte) (*ecdsa.PrivateKey, error) {
 	}
 }
 
-// GetSerializedKeyFromCert reads a ECDSA public key from a certificate file.
-func GetSerializedKeyFromCert(certPath string) (signature.PublicKey, error) {
+// GetSerializedKeyFromCert reads an ECDSA or ML-DSA key matching the scheme from a certificate file.
+// NONE still accepts ECDSA certificates to preserve existing loadgen behavior.
+func GetSerializedKeyFromCert(certPath string, scheme signature.Scheme) (signature.PublicKey, error) {
 	cert, err := GetCert(certPath)
 	if err != nil {
 		return nil, err
 	}
 
-	pk, ok := cert.PublicKey.(*ecdsa.PublicKey)
-	if cert.PublicKeyAlgorithm != x509.ECDSA || !ok {
-		return nil, errors.New("pubkey not ECDSA")
+	scheme = strings.ToUpper(scheme)
+	switch pk := cert.PublicKey.(type) {
+	case *ecdsa.PublicKey:
+		if scheme == signature.Ecdsa || scheme == signature.NoScheme {
+			return SerializeVerificationKey(pk)
+		}
+	case *mldsa.PublicKey:
+		if scheme == signature.Mldsa {
+			key, marshalErr := x509.MarshalPKIXPublicKey(pk)
+			return key, errors.Wrap(marshalErr, "cannot serialize ML-DSA public key")
+		}
+	default:
+		return nil, errors.New("pubkey not ECDSA or ML-DSA")
 	}
-
-	return SerializeVerificationKey(pk)
+	return nil, errors.Newf("certificate public key type %T does not match scheme %s", cert.PublicKey, scheme)
 }
 
 // GetCert reads a PEM-encoded X.509 certificate from the specified file path.

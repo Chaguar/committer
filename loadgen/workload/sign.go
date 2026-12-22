@@ -82,7 +82,7 @@ func (e *TxEndorser) Endorse(txID string, tx *applicationpb.Tx) {
 //   - Otherwise, loads identities from cryptoPath,
 //   - If neither is available, creates an endorser with no identities.
 //
-// For other schemes (ECDSA, EDDSA, BLS):
+// For threshold schemes (NONE, ECDSA, BLS, EDDSA, ML-DSA):
 //   - Generates or loads a key pair based on policy.Seed or policy.KeyPath.
 func newPolicyEndorser(artifactsPath string, policy *Policy) (*testsig.NsEndorser, *applicationpb.NamespacePolicy) {
 	if policy == nil {
@@ -171,7 +171,7 @@ func getKeyPair(profile *Policy) (signingKey signature.PrivateKey, verificationK
 		utils.Mustf(err, "could not read public key from %s", k.VerificationKey)
 	case k.SignCertificate != "" && utils.FileExists(k.SignCertificate):
 		logger.Infof("Loading sign certiticate from file '%s'.", k.SignCertificate)
-		verificationKey, err = testsig.GetSerializedKeyFromCert(k.SignCertificate)
+		verificationKey, err = testsig.GetSerializedKeyFromCert(k.SignCertificate, getPolicyScheme(profile))
 		utils.Mustf(err, "could not read sign cert from %s", k.SignCertificate)
 	default:
 		panic("could not find verification key or sign certificate")

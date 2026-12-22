@@ -84,9 +84,9 @@ The two policy types use `EndorsementWithIdentity` differently:
 
 | Field                  | Threshold Rule                                                       | MSP Rule                                                                     |
 |------------------------|----------------------------------------------------------------------|------------------------------------------------------------------------------|
-| `endorsement`          | ECDSA/BLS/EdDSA signature over namespace data                       | Same — signature over namespace data                                         |
+| `endorsement`          | Raw signature in the threshold scheme's format                       | Same — signature over namespace data                                         |
 | `identity`             | **Ignored** — the public key is in the policy itself                 | **Required** — must carry a full certificate or cached ID                    |
-| Entries per namespace  | Exactly 1                                                            | One per endorsing organization that signed                                   |
+| Entries per namespace  | Supply one; only the first signature is verified                     | One per endorsing organization that signed                                   |
 
 **Why this design:** Threshold rules identify the signer through the policy (a single known public key),
 so the endorsement only needs the signature bytes. MSP rules must match each signature to an MSP
@@ -115,21 +115,30 @@ message NamespacePolicy {
 }
 
 message ThresholdRule {
-    string scheme = 1;    // "ECDSA", "BLS", or "EDDSA"
+    string scheme = 1;    // "ECDSA", "BLS", "EDDSA", or "ML-DSA"
     bytes public_key = 2; // Raw public key bytes
 }
 ```
 
 ### Supported Signature Schemes
 
-| Scheme    | Key Format                     | Signature Format               | Notes                                                                       |
-|-----------|--------------------------------|--------------------------------|-----------------------------------------------------------------------------|
-| **ECDSA** | PEM-encoded EC public key      | ASN.1 DER-encoded (r, s)      | Standard choice. Compatible with existing PKI and X.509 certificates.       |
-| **BLS**   | bn254 curve point              | bn254 pairing signature        | Useful for aggregate signatures. Uses `consensys/gnark-crypto`.             |
-| **EdDSA** | Ed25519 public key (32 bytes)  | Ed25519 signature (64 bytes)   | Fast verification, deterministic signatures, fixed-size keys.               |
+| Scheme     | Key Format                     | Signature Format               | Notes                                                                       |
+|------------|--------------------------------|--------------------------------|-----------------------------------------------------------------------------|
+| **ECDSA**  | PEM-encoded EC public key      | ASN.1 DER-encoded (r, s)       | Standard choice. Compatible with existing PKI and X.509 certificates.       |
+| **BLS**    | bn254 curve point              | bn254 pairing signature        | Useful for aggregate signatures. Uses `consensys/gnark-crypto`.             |
+| **EdDSA**  | Ed25519 public key (32 bytes)  | Ed25519 signature (64 bytes)   | Fast verification, deterministic signatures, fixed-size keys.               |
+| **ML-DSA** | DER SubjectPublicKeyInfo       | Raw FIPS 204 signature         | Post-quantum signatures. Supports ML-DSA-44, -65, and -87.                  |
 
 ECDSA is the recommended default. BLS and EdDSA are available for specialized use cases
 (aggregate signatures and high-throughput verification, respectively).
+
+**ML-DSA:** Set `scheme` to `ML-DSA` (case-insensitive). The `public_key` field must contain exactly one
+DER-encoded X.509 SubjectPublicKeyInfo for ML-DSA-44, ML-DSA-65, or ML-DSA-87, with
+absent algorithm parameters. PEM, certificates, bare key bytes, and trailing data are not accepted.
+Put the raw FIPS 204 signature in the first endorsement; no identity is needed.
+Sign the bytes returned by `tx.Namespaces[i].QuickASN1Marshal(txID, tx.Metadata)` using pure
+ML-DSA with an empty context. Do not prehash these bytes. ECDSA, BLS, and EdDSA
+threshold rules still apply SHA-256 to the canonical namespace message.
 
 ### Example: ECDSA Threshold Rule
 
@@ -359,10 +368,13 @@ Namespace IDs must satisfy the following constraints:
 
 | Constraint             | Rule                                                          |
 |------------------------|---------------------------------------------------------------|
-| **Length**             | 1 to 60 characters                                           |
+| **Length**             | 1 to 55 characters                                           |
 | **Allowed characters** | Lowercase letters (`a-z`), digits (`0-9`), underscores (`_`) |
 | **Pattern**            | `^[a-z0-9_]+$`                                               |
 | **Reserved names**     | `_meta` and `_config` cannot be used as namespace IDs         |
 
-The 60-character limit derives from PostgreSQL's identifier length limit (`NAMEDATALEN - 1 = 63`),
-minus the 3-character `ns_` prefix used for namespace tables in the state database.
+Namespace IDs are ASCII, so each character is one byte. Routine names use 7-byte prefixes
+(`val_ns_`, `ins_ns_`, and `upd_ns_`), leaving room for up to 56 bytes of namespace ID under the
+63-byte database identifier limit. Longer routine names are truncated, so distinct namespaces
+could share a routine. The 55-byte cap leaves one byte of margin and keeps the default
+primary-key index name `ns_<id>_pkey` unshortened.

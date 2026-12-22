@@ -70,7 +70,7 @@ func (c *Coordinator) SetLastCommittedBlockNumber(
 	return nil, nil
 }
 
-// GetNextBlockNumberToCommit returns the next expected block number to be received by the coordinator.
+// GetNextBlockNumberToCommit returns the block after the last reported commit, or zero if none was reported.
 func (c *Coordinator) GetNextBlockNumberToCommit(
 	context.Context,
 	*emptypb.Empty,
@@ -126,7 +126,10 @@ func (c *Coordinator) BlockProcessing(stream servicepb.Coordinator_BlockProcessi
 	g.Go(func() error {
 		return c.sendTxsValidationStatus(gCtx, stream, blockQueue)
 	})
-	return grpcerror.WrapCancelled(g.Wait())
+	err := g.Wait()
+	// The queue and any unfinished sends belong to this stream and cannot survive it.
+	c.numTxsInProgress.Store(0)
+	return grpcerror.WrapCancelled(err)
 }
 
 func (c *Coordinator) receiveBlocks(
@@ -140,24 +143,12 @@ func (c *Coordinator) receiveBlocks(
 			return errors.Wrap(err, "receive block failed")
 		}
 
-		// A batch never moves the counter backwards, and an empty batch (a block without
-		// data) carries no block number. SetLastCommittedBlockNumber may still lower it,
-		// as the real coordinator reports the committed block, not the received one.
-		next := c.nextBlock.Load()
-		if len(block.Txs) > 0 {
-			next = max(next, block.Txs[len(block.Txs)-1].Ref.BlockNum+1)
-		}
-		if len(block.Rejected) > 0 {
-			next = max(next, block.Rejected[len(block.Rejected)-1].Ref.BlockNum+1)
-		}
-		c.nextBlock.Store(next)
-
 		logger.Debugf("Received batch with %d transactions", len(block.Txs))
-		// Rejected TXs too: sendTxsStatusChunk decrements by every status it sends.
-		c.numTxsInProgress.Add(int32(len(block.Txs) + len(block.Rejected))) //nolint:gosec
-
-		// send to the validation
-		blockQueue.Write(block)
+		count := int32(len(block.Txs) + len(block.Rejected)) //nolint:gosec
+		c.numTxsInProgress.Add(count)
+		if !blockQueue.Write(block) {
+			break
+		}
 	}
 	return errors.Wrap(ctx.Err(), "context cancelled")
 }
@@ -197,6 +188,8 @@ func (c *Coordinator) sendTxsValidationStatus(
 			if err := c.sendTxsStatusChunk(stream, info[:chunkSize]); err != nil {
 				return err
 			}
+			count := int32(chunkSize) //nolint:gosec
+			c.numTxsInProgress.Add(-count)
 			info = info[chunkSize:]
 		}
 	}
@@ -221,12 +214,11 @@ func (c *Coordinator) sendTxsStatusChunk(
 		return errors.Wrap(err, "failed to send status")
 	}
 	logger.Debugf("Sent back batch with %d TXs", len(b.TxResult))
-	c.numTxsInProgress.Add(-int32(len(b.TxResult))) //nolint:gosec
 	return nil
 }
 
-// SetTxsInProgress sets the in-progress transaction count. The purpose
-// of this method is to set the count manually for testing purposes.
+// SetTxsInProgress sets a test count while no stream is active. Clear the
+// count before opening a stream so stream teardown only resets its own work.
 func (c *Coordinator) SetTxsInProgress(count int32) {
 	c.numTxsInProgress.Store(count)
 }

@@ -47,7 +47,7 @@ Each service supports overriding the log specification via environment variables
 SC_<SERVICE>_LOGGING_LOGSPEC=<spec>
 ```
 
-Where `<SERVICE>` is one of: `SIDECAR`, `COORDINATOR`, `VC`, `VERIFIER`, `QUERY`.
+Where `<SERVICE>` is one of: `SIDECAR`, `COORDINATOR`, `VC`, `VERIFIER`, `QUERY`, `AUTH`.
 
 Examples:
 

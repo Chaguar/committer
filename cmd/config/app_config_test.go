@@ -462,13 +462,8 @@ func TestReadConfigAuth(t *testing.T) {
 		configFilePath: emptyConfig(t),
 		expectedServerConfig: &serve.Config{
 			GRPC: serve.ServerConfig{
-				Endpoint: *newEndpoint(connection.DefaultHost, authServerPort),
-				RateLimit: serve.RateLimitConfig{
-					RequestsPerSecond: 5000,
-					Burst:             1000,
-				},
-				MaxConcurrentStreams: 10,
-				FlowControl:          defaultFlowControl,
+				Endpoint:    *newEndpoint(connection.DefaultHost, authServerPort),
+				FlowControl: defaultFlowControl,
 			},
 			HTTP:                  *newServerConfig(authMonitoringPort),
 			ServiceStartupTimeout: serve.DefaultServiceStartupTimeout,
@@ -485,7 +480,7 @@ func TestReadConfigAuth(t *testing.T) {
 	}, {
 		name:           "sample",
 		configFilePath: "samples/auth.yaml",
-		expectedServerConfig: withClientStreamLimit(&serve.Config{
+		expectedServerConfig: &serve.Config{
 			GRPC: serve.ServerConfig{
 				Endpoint: *newEndpoint("", authServerPort),
 				TLS:      test.NewServiceTLSConfig(artifactsPath, "auth", connection.MutualTLSMode),
@@ -499,14 +494,11 @@ func TestReadConfigAuth(t *testing.T) {
 						PermitWithoutStream: true,
 					},
 				},
-				// Unlike the other samples, the auth sample leaves rate limiting on: IssueNonce is
-				// reachable without a token and writes a row per call.
-				RateLimit:   serve.RateLimitConfig{RequestsPerSecond: 5000, Burst: 1000},
 				FlowControl: defaultFlowControl,
 			},
 			HTTP:                  *newServerConfigWithDefaultTLS("auth", authMonitoringPort),
 			ServiceStartupTimeout: serve.DefaultServiceStartupTimeout,
-		}),
+		},
 		expectedServiceConfig: &auth.Config{
 			Database:                defaultSampleDBConfig(),
 			TokenTTL:                5 * time.Minute,

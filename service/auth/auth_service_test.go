@@ -432,7 +432,9 @@ func TestVerifyEnvelope(t *testing.T) {
 		name             string
 		envelope         *parsedEnvelope
 		verificationTime time.Time
-		wantErr          string
+		// connectionCertHash is the hash of the certificate the connection presents; nil when there is none.
+		connectionCertHash []byte
+		wantErr            string
 	}{
 		{
 			name:             "header type of a transaction",
@@ -476,10 +478,18 @@ func TestVerifyEnvelope(t *testing.T) {
 			verificationTime: signingTime,
 			wantErr:          "signature verification failed",
 		},
+		{
+			// The envelope claims no certificate, but the connection presents one: the token would go unbound.
+			name:               "certificate hash of another connection",
+			envelope:           parseEnvelopeSignedBy(channelMembers[0]),
+			verificationTime:   signingTime,
+			connectionCertHash: []byte{0xFF},
+			wantErr:            errCertBindingMismatch.Error(),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := authService.verifyEnvelope(tc.envelope, channelBundle, nil, tc.verificationTime)
+			_, err := authService.verifyEnvelope(tc.envelope, channelBundle, tc.connectionCertHash, tc.verificationTime)
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}

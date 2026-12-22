@@ -13,7 +13,44 @@ the many cheap per-call authorization checks, and works behind client-side load 
 authoritative state lives in one place (the state database), not on a socket or an instance.
 
 > This iteration adds the `AuthService` and its client helper (`utils/acl`). The Query Service and Sidecar do not
-> call `AuthorizeIdentity` yet; enforcement lands in #845.
+> call `AuthorizeIdentity` yet; this will be enforced in a future separate codebase update.
+
+## Request flow
+
+```
+                 ┌──────────────────┐
+                 │      Client      │
+                 └─┬───┴──────────┬─┘
+    IssueNonce,    │   ▲ token    │ RPC + token
+    Authenticate   │   │          ▼
+                   │   │ ┌─────────────────┐
+                   │   │ │ Query Service / │
+                   │   │ │     Sidecar     │
+                   │   │ └────────┬────────┘
+                   │   │          │ AuthorizeIdentity
+                   ▼   │          ▼
+             ┌─────────┴─────────────────┐
+             │   AuthService instances   │
+             │  (any instance, any step) │
+             └─────────────┬─────────────┘
+                           │ nonces and tokens
+                           ▼
+             ┌───────────────────────────┐
+             │   Shared state database   │
+             │ (PostgreSQL / YugabyteDB) │
+             └───────────────────────────┘
+```
+
+1. **Get a token (client).** The client asks for a nonce (`IssueNonce`), signs it into an envelope, and exchanges
+   the envelope for a token (`AuthenticateIdentity`); `acl.IssueToken` does both. Behind the load-balancing
+   connection the two calls may reach different `AuthService` instances, which is fine: the nonce lives in the
+   shared database, not in the instance that issued it.
+2. **Call with the token (client).** The client sends each Query Service or Sidecar RPC with its token.
+3. **Authorize the call (resource server).** The resource server asks any `AuthService` instance
+   (`AuthorizeIdentity`) whether the token's identity may reach that RPC, then serves or refuses it. This step
+   will be enforced in a future separate codebase update.
+4. **Shared state (developer).** Every instance reads and writes nonces and tokens in the same database, so any
+   instance can serve any step and instances can be added or restarted freely.
 
 ## Structure
 
@@ -51,7 +88,8 @@ Only the persisted `TokenRecord` is internal, in `api/servicepb`.
   store, checks its expiry, certificate binding and resource scope, validates the bound identity,
   evaluates the resource's policy against the latest configuration, and returns the
   token's expiry. A resource server calls it for every unary RPC and, for a stream, whenever its cached
-  decision lapses.
+  decision lapses (**not yet implemented**: no resource server calls it yet; see *Enforcement at the resource
+  servers*).
 
 Every non-authorized outcome is a gRPC status error:
 `Unauthenticated` (invalid/expired/unknown token or certificate mismatch, or a failed authentication),
@@ -104,10 +142,36 @@ certificate-bound, and it degrades to a plain bearer token that anyone who captu
 Deploy the `AuthService` and every ACL-protected resource server with `mode: mtls` end to end; the
 non-mTLS path exists only for local development and tests and must not be used in production.
 
+## Enforcement at the resource servers
+
+> **Not yet implemented.** This section describes how the Query Service and Sidecar will enforce access. Neither
+> calls the `AuthService` yet; this will be enforced in a future separate codebase update.
+
+- **Per RPC.** Every gRPC server built by `utils/serve` carries ACL interceptors, and a resource server turns them
+  on when it registers, before it starts serving, so enforcement starts with the first RPC. The interceptors send
+  the caller's token and the connection's TLS certificate hash to `AuthorizeIdentity`. The call proceeds only if
+  it succeeds; otherwise it fails with the exact status code `AuthorizeIdentity` returned. Health checks
+  (`grpc.health.v1.Health`) are exempt.
+- **Streams.** A stream is authorized when it opens and binds the token it presented. Every send and receive then
+  checks that token's expiry locally and, once `stream-re-authorize-interval` has passed, calls
+  `AuthorizeIdentity` on it again against the latest configuration, catching a policy change such as the
+  identity's organization being removed. The re-check holds the stream's lock, so no message crosses until the
+  new decision is known. An expired token or a failed re-check ends the stream on its next message.
+- **Fail-closed.** If a resource server cannot reach the `AuthService`, a unary call, a stream establishment and
+  an open stream's re-authorization all fail, and the failed re-authorization ends the stream. Each
+  `AuthorizeIdentity` call is bounded by `authorize-timeout`. Run multiple `AuthService` instances: all state is
+  in the shared database, so any instance can serve any request.
+- **Opt-in per service.** A resource server enforces only when its configuration has an `auth:` section (see
+  *Configuration*); without one, it serves without ACL checks.
+
 ## Client helpers (`utils/acl`)
 
 `IssueToken` fetches a nonce, signs it into an envelope (`BuildAuthEnvelope`) and exchanges it for a token;
 `TLSCertHash` gives the certificate hash a mutual-TLS client binds its token to.
+
+**Not yet implemented:** attaching the token to calls. A client will attach it to a single RPC or stream, or dial
+with per-RPC credentials that attach a token to every call and renew it at half its lifetime, so a reconnecting
+stream always presents a live token.
 
 ## Configuration
 
@@ -115,6 +179,10 @@ non-mTLS path exists only for local development and tests and must not be used i
   `nonce-ttl`, `config-refresh-interval`, `sweep-interval`, `challenge-rate-limit`, and the state
   `database`, whose `retry` profile governs every query. Use `mtls` for the server TLS mode so tokens are
   certificate-bound.
+- **Resource servers** (Query, Sidecar), **not yet implemented**: an optional `auth:` section listing every
+  `AuthService` instance under `endpoints` (calls are balanced across them) and the `tls` to reach them, plus
+  `stream-re-authorize-interval` (default 1m) and `authorize-timeout` (default 10s). Without the section, the
+  service serves without ACL enforcement.
 
 ## Policy resolution
 
@@ -135,13 +203,13 @@ the section names none (`policy.go`).
   each costs the service real work - a database row for a nonce, a signature verification and MSP
   resolution for an authentication - so they share a token-bucket limit
   (`challenge-rate-limit`, default 200/s, burst 50) and return
-  `ResourceExhausted` above it. This is deliberately separate from the server-wide `rate-limit`:
-  `AuthorizeIdentity` is called once per protected RPC by the resource servers, so its rate tracks the whole
-  cluster's traffic and must not share a bucket with the two unauthenticated RPCs. The limit is global
+  `ResourceExhausted` above it. This is deliberately separate from the server-wide `rate-limit`, which is off by
+  default for the `AuthService`: `AuthorizeIdentity` is called once per protected RPC by the resource servers, so
+  its rate tracks the whole cluster's traffic, and a per-instance cap on it would refuse legitimate checks. The limit is global
   per instance, not per client, so it caps total load rather than isolating one caller; mTLS is what
   restricts who can reach the service at all.
-- **Cost per protected RPC.** Every unary call, stream establishment and stream re-authorization is one
-  `AuthorizeIdentity` round trip plus one primary-key read of the token store. There is no decision cache on
+- **Cost per protected RPC** (once enforcement is implemented). Every unary call, stream establishment and stream
+  re-authorization is one `AuthorizeIdentity` round trip plus one primary-key read of the token store. There is no decision cache on
   either side; add one only once load testing shows this round trip matters, and note that a cache
   would also delay revocation (below).
 - **`AuthorizeIdentity` is callable directly.** It is not restricted to resource servers, so a caller holding a

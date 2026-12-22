@@ -79,7 +79,7 @@ var (
 	// match the certificate presented on the connection.
 	errCertBindingMismatch = errors.New("TLS certificate binding mismatch")
 	// errEnvelopeScope is returned when an envelope is not scoped to authentication for this channel
-	// (wrong header type or channel id).
+	// (wrong header type or channel id, or a non-empty payload).
 	errEnvelopeScope = errors.New("envelope is not an authentication request for this channel")
 	// errNoEnvelope is returned when the request carries no signed envelope at all.
 	errNoEnvelope = errors.New("signed envelope is required")

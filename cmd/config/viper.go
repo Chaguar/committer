@@ -85,9 +85,7 @@ func NewViperWithLoadGenDefaults() *viper.Viper {
 
 // NewViperWithAuthDefaults returns a viper instance with the auth-service default values.
 func NewViperWithAuthDefaults() *viper.Viper {
-	v := newViperWithServiceDefault("auth", authServerPort, authMonitoringPort)
-	setClientFacingServerLimits(v)
-	return v
+	return newViperWithServiceDefault("auth", authServerPort, authMonitoringPort)
 }
 
 // NewViperWithOrdererDefaults returns a viper instance with the mock-orderer service default values.

@@ -70,9 +70,7 @@ func TestBlockStoreAndDelivery(t *testing.T) {
 	ensureAtLeastHeight(t, bs, 1)
 	// The block store updates its metrics after the ledger append, so they trail the ledger height.
 	test.EventuallyIntMetric(t, 1, metrics.blockHeight, 15*time.Second, 10*time.Millisecond)
-	require.EventuallyWithT(t, func(ct *assert.CollectT) {
-		require.Greater(ct, test.GetMetricValue(ct, metrics.appendBlockToLedgerSeconds), float64(0))
-	}, 15*time.Second, 10*time.Millisecond)
+	require.Greater(t, test.GetMetricValue(t, metrics.appendBlockToLedgerSeconds), float64(0))
 
 	committerClient := test.NewInsecureClientConfig(&serverConfig.GRPC.Endpoint)
 	receivedBlocksFromLedgerService := delivercommitter.Start(t.Context(), t, committerClient, 0)

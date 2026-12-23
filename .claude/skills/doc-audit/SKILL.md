@@ -78,6 +78,11 @@ record it under **Auto-fixed**:
 | `check-cli-doc` | `make generate-cli-doc` | `docs/cli/committer.md` |
 | `check-sample-tree` | `make generate-sample-tree` | `docs/loadgen-artifacts.md` |
 
+**Report-only mode** (a PR review asks for it): run no generator, so the checkout stays
+as the author left it. Put each failing check under **Must-fix** with its fix command
+instead (for example, "run `make generate-metrics-doc`: `docs/metrics_reference.md` is
+stale").
+
 `go test ./cmd/config/...` is **report-only**: a failure means a `cmd/config/samples/*.yaml`
 no longer matches its config struct. That is a code/config bug for the developer — put
 it under **Must-fix**, do not try to "regenerate" a sample.

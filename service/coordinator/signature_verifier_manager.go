@@ -49,7 +49,7 @@ type (
 		// txBeingValidated stores transactions currently being validated by the signature verifier.
 		// The key is the Height (block number, transaction index), and the value is the
 		// dependencygraph.TransactionNode. If signature verifier service fails, these transactions are
-		// requeued to the input queue for processing by other signature verifiers.
+		// handed to the dispatcher for processing by any signature verifier.
 		txBeingValidated map[servicepb.Height]*dependencygraph.TransactionNode
 		txMu             *sync.Mutex
 
@@ -85,12 +85,14 @@ func (svm *signatureVerifierManager) run(ctx context.Context) error {
 
 	g, eCtx := errgroup.WithContext(derivedCtx)
 
-	txBatchQueue := channel.NewReaderWriter(eCtx, make(chan dependencygraph.TxNodeBatch, cap(c.outgoingValidatedTxs)))
+	work := make(chan dispatchedTxBatch, cap(c.outgoingValidatedTxs))
+
+	// Hand retries to the dispatcher so workers can reconnect even when the work queue is full.
+	// See dispatchTxBatches for how the dispatcher keeps accepting retries.
+	retries := make(chan dependencygraph.TxNodeBatch)
+	retryWriter := channel.NewWriter(eCtx, retries)
 	g.Go(func() error {
-		ingestIncomingTxsToInternalQueue(
-			channel.NewReader(eCtx, c.incomingTxsForValidation),
-			txBatchQueue,
-		)
+		dispatchTxBatches(eCtx, c.incomingTxsForValidation, retries, work)
 		return nil
 	})
 
@@ -112,33 +114,16 @@ func (svm *signatureVerifierManager) run(ctx context.Context) error {
 		g.Go(func() error {
 			// Error should never occur unless there is a bug or malicious activity. Hence, it is fine to crash for now.
 			return retry.Sustain(eCtx, svm.config.clientConfig.Retry, func() error {
-				defer sv.recoverPendingTransactions(txBatchQueue)
+				defer sv.recoverPendingTransactions(retryWriter)
 				return sv.sendTransactionsAndForwardStatus(
 					eCtx,
-					txBatchQueue,
+					channel.NewReader(eCtx, work),
 					channel.NewWriter(eCtx, c.outgoingValidatedTxs),
 				)
 			})
 		})
 	}
 	return utils.ProcessErr(g.Wait(), "signature verifier manager run failed")
-}
-
-func ingestIncomingTxsToInternalQueue(
-	incomingTxBatch channel.Reader[dependencygraph.TxNodeBatch],
-	txsQueue channel.Writer[dependencygraph.TxNodeBatch],
-) {
-	for {
-		txs, ctxAlive := incomingTxBatch.Read()
-		if !ctxAlive {
-			return
-		}
-
-		batchSize := len(txs)
-		logger.Debugf("New transaction batch (size: %d) received", batchSize)
-
-		txsQueue.Write(txs)
-	}
 }
 
 func newSignatureVerifier(
@@ -162,7 +147,7 @@ func newSignatureVerifier(
 // It stops when the context was cancelled, i.e., the SVM have closed, or according to the retry policy.
 func (sv *signatureVerifier) sendTransactionsAndForwardStatus(
 	ctx context.Context,
-	inputTxBatch channel.ReaderWriter[dependencygraph.TxNodeBatch],
+	inputTxBatch channel.Reader[dispatchedTxBatch],
 	outputValidatedTxs channel.Writer[dependencygraph.TxNodeBatch],
 ) error {
 	defer sv.metrics.verifiers.connection.Disconnected(sv.conn.CanonicalTarget())
@@ -192,16 +177,17 @@ func (sv *signatureVerifier) sendTransactionsAndForwardStatus(
 // NOTE: sendTransactionsToSVService filters all transient connection related errors.
 func (sv *signatureVerifier) sendTransactionsToSVService(
 	stream servicepb.Verifier_StartStreamClient,
-	inputTxBatch channel.Reader[dependencygraph.TxNodeBatch],
+	inputTxBatch channel.Reader[dispatchedTxBatch],
 ) error {
 	var policyVersion uint64
 	firstBatch := true
 	for {
-		txBatch, ctxAlive := inputTxBatch.Read()
-		if !ctxAlive {
+		batch, ok := inputTxBatch.Read()
+		if !ok {
 			return errors.Wrap(inputTxBatch.Context().Err(), "context ended")
 		}
 
+		txBatch := batch.nodes
 		sv.addTxsBeingValidated(txBatch)
 
 		batchSize := len(txBatch)
@@ -217,7 +203,8 @@ func (sv *signatureVerifier) sendTransactionsToSVService(
 			request.Requests[idx] = txNode.VerifierTx
 		}
 
-		if firstBatch {
+		// Recovered batches can span blocks even on an already active stream.
+		if firstBatch || batch.replay {
 			if err := splitAndSendToVerifier(stream, request); err != nil {
 				return err
 			}
@@ -247,9 +234,7 @@ func splitAndSendToVerifier(
 	for _, req := range r.Requests {
 		rBatch, ok := blkToBatch[req.Ref.BlockNum]
 		if !ok {
-			rBatch = &servicepb.VerifierBatch{
-				Requests: make([]*servicepb.TxWithRef, 0, len(r.Requests)),
-			}
+			rBatch = &servicepb.VerifierBatch{}
 			blkToBatch[req.Ref.BlockNum] = rBatch
 		}
 
@@ -321,11 +306,10 @@ func (sv *signatureVerifier) fetchAndDeleteTxBeingValidated(
 	return validatedTxs
 }
 
-func (sv *signatureVerifier) recoverPendingTransactions(inputTxBatch channel.Writer[dependencygraph.TxNodeBatch]) {
+func (sv *signatureVerifier) recoverPendingTransactions(retries channel.Writer[dependencygraph.TxNodeBatch]) {
 	sv.txMu.Lock()
-	defer sv.txMu.Unlock()
-
 	if len(sv.txBeingValidated) == 0 {
+		sv.txMu.Unlock()
 		return
 	}
 
@@ -335,9 +319,11 @@ func (sv *signatureVerifier) recoverPendingTransactions(inputTxBatch channel.Wri
 		pendingTxs = append(pendingTxs, txNode)
 	}
 	sv.txBeingValidated = make(map[servicepb.Height]*dependencygraph.TransactionNode)
+	sv.txMu.Unlock()
 
-	inputTxBatch.Write(pendingTxs)
-	promutil.AddToCounter(sv.metrics.verifiers.retriedTotal, len(pendingTxs))
+	if retries.Write(pendingTxs) {
+		promutil.AddToCounter(sv.metrics.verifiers.retriedTotal, len(pendingTxs))
+	}
 }
 
 func (sv *signatureVerifier) addTxsBeingValidated(txBatch dependencygraph.TxNodeBatch) {

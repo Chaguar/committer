@@ -339,12 +339,14 @@ goroutine even after one fails (errgroup cancels siblings on first error). If so
 the Go 1.25 method form `wg.Go(func(){...})` and collect errors with `errors.Join` — see
 `utils/deliverorderer/orderer.go:448`.
 
-### Channels carry data, never "done" — and always through the wrapper
+### Channels carry data, never "done" — use wrappers for individual operations
 
-Raw channels are for data flow between pipeline stages. Never `select` on a raw channel
+Raw channels are for data flow between pipeline stages. Do not `select` on a raw channel
 plus `ctx.Done()` by hand; wrap it in `channel.NewReader`/`NewWriter`/`Make` so the
 operation releases immediately on cancellation and the system never hangs on shutdown
-(76+ call sites; rationale in `utils/channel/reader_writer.go:14`).
+(rationale in `utils/channel/reader_writer.go`). The
+[Coordinator dispatcher exception](../../../docs/core-concurrency-pattern.md#exception-dispatching-fresh-work-and-retries)
+uses a multi-way select because a blocking output write could prevent retry handoff.
 
 ```go
 incoming := channel.NewReader(ctx, c.incomingValidatedTransactions)

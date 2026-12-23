@@ -398,10 +398,11 @@ func TestValidatorCommitterAddAndRecoverPendingTxs(t *testing.T) {
 	vc.addTxsBeingValidated(txsNode)
 	require.Equal(t, len(txsNode), vc.txBeingValidated.Count())
 
-	recovered := make(chan dependencygraph.TxNodeBatch, 1)
-	vc.recoverPendingTransactions(channel.NewWriter(t.Context(), recovered))
+	retries := make(chan dependencygraph.TxNodeBatch, 1)
+	vc.recoverPendingTransactions(channel.NewWriter(t.Context(), retries))
 
-	require.ElementsMatch(t, txsNode, <-recovered)
+	require.Len(t, retries, 1)
+	require.ElementsMatch(t, txsNode, <-retries)
 	require.Zero(t, vc.txBeingValidated.Count())
 	test.RequireIntMetricValue(t, len(txsNode), vc.metrics.vcs.retriedTotal)
 }

@@ -469,12 +469,15 @@ The `signatureVerifierManager` manages communication with multiple signature ver
 
 - **Multiple verifier clients**: One `signatureVerifier` instance per verifier service endpoint
 - **In-flight transaction tracking**: Each verifier tracks transactions currently being validated in `txBeingValidated` map
-- **Retry and requeue mechanism**: On stream failure, pending transactions are requeued for retry
+- **Shared dispatcher**: Combines fresh work and retries onto one bounded work channel read by all endpoint workers
 
 ```mermaid
 flowchart LR
     subgraph SVM[Signature Verifier Manager]
-        IQ[Input Queue]
+        IQ[Fresh Input]
+        RQ[Retry Handoff]
+        D[Dispatcher]
+        WQ[Bounded Work Channel]
         subgraph SV1[Verifier Client 1]
             TB1[txBeingValidated]
             S1[Stream]
@@ -490,9 +493,15 @@ flowchart LR
         OQ[Output Queue]
     end
 
-    IQ -->|tx batches| SV1
-    IQ -->|tx batches| SV2
-    IQ -->|tx batches| SVN
+    IQ --> D
+    RQ --> D
+    D --> WQ
+    WQ -->|fresh and retry batches| SV1
+    WQ -->|fresh and retry batches| SV2
+    WQ -->|fresh and retry batches| SVN
+    SV1 -.->|retry on failure| RQ
+    SV2 -.->|retry on failure| RQ
+    SVN -.->|retry on failure| RQ
     S1 -.->|sends/recvs| VP1[Verifier Service 1]
     S2 -.->|sends/recvs| VP2[Verifier Service 2]
     SN -.->|sends/recvs| VPN[Verifier Service N]
@@ -503,12 +512,15 @@ flowchart LR
 
 #### 6.1.2 Failure Handling Flow
 
+See [why fresh work and retries use separate handoffs](core-concurrency-pattern.md#exception-dispatching-fresh-work-and-retries)
+for the reconnect deadlock this design avoids.
+
 When a verifier stream fails:
 
 1. **Detect failure**: `sendTransactionsAndForwardStatus()` returns error when `stream.Recv()` or `stream.Send()` fails
 2. **Trigger recovery**: `recoverPendingTransactions()` is called via deferred callback
-3. **Requeue pending transactions**: All transactions in `txBeingValidated` are written back to input queue
-4. **Reconnect**: `retry.Sustain()` loop creates new stream and resumes processing
+3. **Requeue pending transactions**: Collect unresolved transactions, clear the worker’s in-flight tracking, and hand the retry batch to the dispatcher even when the work channel is full
+4. **Reconnect and replay**: `retry.Sustain()` opens a replacement stream. A healthy worker can already pick up retries; with one endpoint, its replacement stream picks them up
 
 ```mermaid
 flowchart TD
@@ -521,8 +533,9 @@ flowchart TD
     Fail --> Lock[Lock txBeingValidated]
     Lock --> Collect[Collect Pending Txs]
     Collect --> Delete[Clear txBeingValidated]
-    Delete --> Requeue[Requeue to Input Queue]
+    Delete --> Requeue[Hand Off to Dispatcher]
     Requeue --> Retry[Retry Sustain Loop]
+    Requeue --> Ready[Available to Healthy Workers]
     Retry --> NewStream[Create New Stream]
     NewStream --> Send
 ```
@@ -536,12 +549,12 @@ flowchart TD
 
 | Failure point | What stays in memory | What is retried or rebuilt | What persists | Why result stays correct |
 |---|---|---|---|---|
-| verifier stream or verifier server fails | `signatureVerifier.txBeingValidated` still tracks in-flight nodes for that verifier instance | manager reconnects using sustained retry loop and requeues pending transactions from `txBeingValidated` | nothing new must persist at verifier stage | verifier stage is retry-safe because transactions are re-enqueued and revalidated |
+| verifier stream or verifier server fails | `signatureVerifier.txBeingValidated` tracks unresolved nodes until recovery collects them and clears the map; the dispatcher queues the retry batch after handoff | a healthy worker or the replacement stream replays the batch from the shared work channel | nothing new must persist at verifier stage | verifier stage is retry-safe because transactions are re-enqueued and revalidated |
 
 Key detail:
 
 - verifier manager stores in-flight nodes by transaction height
-- on failure, `recoverPendingTransactions()` pushes them back into input queue
+- on failure, `recoverPendingTransactions()` hands them to the dispatcher
 - later verifier stream can resend them with latest policy/config deltas
 
 ### 6.2 Validator-Committer Service Failure
@@ -552,14 +565,17 @@ The `validatorCommitterManager` manages communication with multiple validator-co
 
 - **Common client**: Single load-balanced connection for system operations (setup, recovery reads)
 - **Multiple VC clients**: One `validatorCommitter` instance per VC service endpoint
-- **In-flight transaction tracking**: Each VC tracks transactions by txID in `txBeingValidated` sync map
-- **Retry and requeue mechanism**: On stream failure, pending transactions are requeued for retry
+- **In-flight transaction tracking**: Each VC tracks transactions by height in `txBeingValidated` sync map
+- **Shared dispatcher**: Combines fresh work and retries onto one bounded work channel read by all endpoint workers
 - **Dual output fan-out**: Forwards results to both dependency graph (for releasing dependents) and coordinator (for status feedback to Sidecar)
 
 ```mermaid
 flowchart LR
     subgraph VCM[Validator-Committer Manager]
-        IQ[Input Queue]
+        IQ[Fresh Input]
+        RQ[Retry Handoff]
+        D[Dispatcher]
+        WQ[Bounded Work Channel]
         CC[Common Client]
         subgraph VC1[VC Client 1]
             TB1[txBeingValidated]
@@ -577,9 +593,15 @@ flowchart LR
         OQ2[Output to Coordinator]
     end
 
-    IQ -->|tx batches| VC1
-    IQ -->|tx batches| VC2
-    IQ -->|tx batches| VCN
+    IQ --> D
+    RQ --> D
+    D --> WQ
+    WQ -->|fresh and retry batches| VC1
+    WQ -->|fresh and retry batches| VC2
+    WQ -->|fresh and retry batches| VCN
+    VC1 -.->|retry on failure| RQ
+    VC2 -.->|retry on failure| RQ
+    VCN -.->|retry on failure| RQ
     CC -.->|recovery reads| DB[(State DB)]
     S1 -.->|sends/recvs| VCP1[VC Service 1]
     S2 -.->|sends/recvs| VCP2[VC Service 2]
@@ -598,8 +620,8 @@ When a VC stream fails:
 
 1. **Detect failure**: `sendTransactionsAndForwardStatus()` returns error when `stream.Recv()` or `stream.Send()` fails
 2. **Trigger recovery**: `recoverPendingTransactions()` is called via deferred callback
-3. **Requeue pending transactions**: All transactions in `txBeingValidated` are written back to input queue
-4. **Reconnect**: `retry.Sustain()` loop creates new stream and resumes processing
+3. **Requeue pending transactions**: Collect unresolved transactions, clear the worker’s in-flight tracking, and hand the retry batch to the dispatcher even when the work channel is full
+4. **Reconnect and replay**: `retry.Sustain()` opens a replacement stream. A healthy worker can already pick up retries; with one endpoint, its replacement stream picks them up
 
 ```mermaid
 flowchart TD
@@ -613,8 +635,9 @@ flowchart TD
     Success -->|No| Fail[Stream Failed]
     Fail --> Load[Load txBeingValidated]
     Load --> Clear[Clear txBeingValidated]
-    Clear --> Requeue[Requeue to Input Queue]
+    Clear --> Requeue[Hand Off to Dispatcher]
     Requeue --> Retry[Retry Sustain Loop]
+    Requeue --> Ready[Available to Healthy Workers]
     Retry --> NewStream[Create New Stream]
     NewStream --> Send
 ```
@@ -624,17 +647,17 @@ flowchart TD
 - **Idempotent replay**: VC commit path detects already-committed transactions and returns existing status
 - **No data loss**: `txBeingValidated` sync map ensures all in-flight transactions are recovered
 - **Parallel retry**: Multiple VC clients retry independently
-- **Duplicate tolerance**: Late/duplicate responses are dropped if txID no longer tracked
+- **Duplicate tolerance**: Late/duplicate responses are dropped if the transaction height is no longer tracked
 - **Policy freshness**: Policy manager updated before dependents are released
 
 | Failure point | What stays in memory | What is retried or rebuilt | What persists | Why result stays correct |
 |---|---|---|---|---|
-| VC stream or VC server fails | `validatorCommitter.txBeingValidated` still tracks in-flight nodes for that VC instance | manager reconnects using sustained retry loop and requeues pending transactions from `txBeingValidated` | any transaction already committed by VC stays in DB | replay is safe because VC path can detect already committed transaction status |
+| VC stream or VC server fails | `validatorCommitter.txBeingValidated` tracks unresolved nodes until recovery collects them and clears the map; the dispatcher queues the retry batch after handoff | a healthy worker or the replacement stream replays the batch from the shared work channel | any transaction already committed by VC stays in DB | replay is safe because VC path can detect already committed transaction status |
 
 Key detail:
 
-- VC manager tracks in-flight nodes by transaction ID
-- if stream fails, `recoverPendingTransactions()` requeues nodes
+- VC manager tracks in-flight nodes by transaction height
+- if the stream fails, `recoverPendingTransactions()` hands unresolved nodes to the dispatcher
 - some of those transactions may already have committed before failure; duplicate replay is tolerated
 
 ### 6.3 Sidecar Stream Ends Mid-Flight
@@ -699,4 +722,5 @@ Open these files next if you want to connect diagrams back to implementation:
 - `service/coordinator/dependencygraph/transaction_node.go` — node model, dependency sets, and namespace lifecycle key treatment.
 - `service/coordinator/signature_verifier_manager.go` — verifier stream management, pending-policy fetch, retry, and requeue of in-flight verification work.
 - `service/coordinator/validator_committer_manager.go` — VC stream management, final-status fan-out, policy updates, and duplicate-response handling.
+- `service/coordinator/tx_dispatcher.go` — shared fresh-work and retry dispatch for endpoint workers.
 - `service/coordinator/policy_manager.go` — in-memory versioned store for namespace policies and config transaction updates.

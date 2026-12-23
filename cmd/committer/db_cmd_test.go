@@ -105,10 +105,8 @@ func TestDeleteCloneCMD(t *testing.T) {
 	t.Cleanup(testdb.CleanupSharedContainer)
 
 	conn := testdb.PrepareTestEnv(t)
-	dbConfig := &statedb.Config{
-		Endpoints: conn.Endpoints, Username: conn.User, Password: statedb.Secret(conn.Password),
-		Database: conn.Database, MaxConnections: 1, TLS: conn.TLS, Retry: testdb.DefaultRetry,
-	}
+	dbConfig := conn.StateDBConfig()
+	dbConfig.MaxConnections = 1
 	require.NoError(t, statedb.SetupSystemTablesAndNamespaces(t.Context(), dbConfig))
 
 	// An ABORTED record whose clone exists. Deletion rules are covered by the statedb

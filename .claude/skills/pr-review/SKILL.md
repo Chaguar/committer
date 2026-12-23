@@ -379,7 +379,7 @@ Verify against `@docs/core-concurrency-pattern.md`:
 | Surface | Entry Points | Key Files |
 |---------|-------------|-----------|
 | **gRPC APIs** | Bidirectional streams | `api/servicepb/*.proto`, `service/*/` |
-| **Database** | SQL stored procedures, template queries | `service/vc/dbinit.go`, `service/vc/database.go`, `service/query/query.go` |
+| **Database** | SQL stored procedures, template queries | `service/vc/dbinit.go`, `service/vc/database.go`, `service/query/query.go`, `service/auth/database.go` |
 | **TLS/mTLS** | Certificate handling | `utils/connection/tls.go`, `utils/connection/config.go` |
 | **Signatures** | ECDSA, EdDSA, BLS verification | `utils/signature/verify*.go` |
 | **Rate Limiting** | Token bucket, semaphore | `utils/connection/interceptors.go` |
@@ -499,7 +499,7 @@ check that `make proto` or `make generate-metrics-doc`, respectively, leaves gen
 
 | Documentation | Path | Update When... |
 |---------------|------|----------------|
-| Service architecture | `docs/{sidecar,coordinator,validator-committer,verification-service,query-service}.md` | Workflow/pipeline/API changes |
+| Service architecture | `docs/{sidecar,coordinator,validator-committer,verification-service,query-service,auth-service}.md` | Workflow/pipeline/API changes |
 | Core concurrency | `docs/core-concurrency-pattern.md` | New concurrency primitives |
 | Setup guide | `docs/setup.md` | New prereqs, env vars, config changes |
 | TLS config | `docs/tls-configurations.md` | TLS mode/cert changes |

@@ -182,13 +182,13 @@ func RunSecureConnectionTest(t *testing.T, starter ServerStarter) {
 // It establishes a secure connection to the given endpoint
 // and returns the generated client using the provided client creation proto function.
 func CreateClientWithTLS[T any](
-	t *testing.T,
+	tb testing.TB,
 	endpoint *connection.Endpoint,
 	tlsCfg connection.TLSConfig,
 	protoClient func(grpc.ClientConnInterface) T,
 ) T {
-	t.Helper()
-	conn := NewSecuredConnectionWithRetry(t, endpoint, tlsCfg, retry.Profile{
+	tb.Helper()
+	conn := NewSecuredConnectionWithRetry(tb, endpoint, tlsCfg, retry.Profile{
 		// prevents secure connection tests from hanging until the context times out.
 		MaxElapsedTime: new(3 * time.Second),
 	})

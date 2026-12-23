@@ -30,61 +30,41 @@ import (
 // testChannelID is a shared channel ID used by sidecar mapping/relay tests.
 const testChannelID = "chan"
 
-// benchTxProfile is the workload the mapping benchmarks measure. It differs from
-// workload.DefaultProfile in the one way that decides which path through mapping is measured: the
-// default policy uses signature.NoScheme, which leaves each transaction with a nil endorsement per
-// namespace, and mapping rejects those with MALFORMED_MISSING_SIGNATURE before it validates a
-// single key or builds a TxWithRef. A benchmark on that workload measures the rejection path only.
-//
-// EDDSA is the cheapest scheme to generate whose transactions mapping accepts. The scheme only has
-// to be present: the sidecar checks that each namespace carries a non-empty endorsement and leaves
-// verifying it to the signature verifier, which has the policy context to know what the
-// namespace's rule requires.
-func benchTxProfile() *workload.Profile {
-	profile := workload.DefaultProfile(1)
-	profile.Policy.NamespacePolicies[workload.DefaultGeneratedNamespaceID] = &workload.Policy{
-		Scheme: signature.Eddsa,
-	}
-	return profile
-}
-
 func BenchmarkMapOneBlock(b *testing.B) {
 	flogging.ActivateSpec("fatal")
-	txs := workload.GenerateTransactions(b, benchTxProfile(), b.N)
-	block := workload.MapToOrdererBlock(1, txs)
+	for _, scheme := range signature.AllRealSchemes {
+		b.Run(scheme, func(b *testing.B) {
+			block := generateBenchBlocks(b, b.N, b.N, scheme)[0]
 
-	var dedup txIDDedup
-	b.ResetTimer()
-	mappedBlock, err := mapBlock(block, &dedup, TxParsingConfig{})
-	b.StopTimer()
-	test.ReportTxPerSecond(b)
-	require.NoError(b, err, "This can never occur unless there is a bug in the relay.")
-	require.NotNil(b, mappedBlock)
+			var dedup txIDDedup
+			b.ResetTimer()
+			mappedBlock, err := mapBlock(block, &dedup, TxParsingConfig{})
+			b.StopTimer()
+			test.ReportTxPerSecond(b, b.N)
+			require.NoError(b, err, "This can never occur unless there is a bug in the relay.")
+			require.NotNil(b, mappedBlock)
+		})
+	}
 }
 
 func BenchmarkMapBlockSize(b *testing.B) {
 	flogging.ActivateSpec("fatal")
-	for _, blockSize := range []int{100, 1000, 5000, 10000} {
-		for _, workers := range []int{1, 8} {
-			b.Run(fmt.Sprintf("blockSize=%d/workers=%d", blockSize, workers), func(b *testing.B) {
-				benchmarkMapBlocks(b, blockSize, TxParsingConfig{MaxWorkers: workers, MinBatchSize: 256})
-			})
+	for _, scheme := range signature.AllRealSchemes {
+		for _, blockSize := range []int{100, 1000, 5000, 10000} {
+			for _, workers := range []int{1, 8} {
+				b.Run(fmt.Sprintf("%s/blockSize=%d/workers=%d", scheme, blockSize, workers), func(b *testing.B) {
+					benchmarkMapBlocks(b, generateBenchBlocks(b, b.N, blockSize, scheme),
+						TxParsingConfig{MaxWorkers: workers, MinBatchSize: 256})
+				})
+			}
 		}
 	}
 }
 
-// benchmarkMapBlocks maps b.N transactions, split into blocks of at most blockSize (the final block
-// may be smaller), so ns/op and tx/s are reported per transaction, independent of the block size.
-func benchmarkMapBlocks(b *testing.B, blockSize int, cfg TxParsingConfig) {
+// benchmarkMapBlocks maps the given blocks. Callers pass b.N transactions in all, so ns/op and tx/s
+// are per transaction, independent of the block size.
+func benchmarkMapBlocks(b *testing.B, blocks []*common.Block, cfg TxParsingConfig) {
 	b.Helper()
-	allTxs := workload.GenerateTransactions(b, benchTxProfile(), b.N)
-	blocks := make([]*common.Block, 0, (b.N+blockSize-1)/blockSize)
-	for off := 0; off < b.N; off += blockSize {
-		blocks = append(blocks, workload.MapToOrdererBlock(
-			uint64(len(blocks)), allTxs[off:min(off+blockSize, b.N)],
-		))
-	}
-
 	b.ResetTimer()
 	for _, blk := range blocks {
 		var dedup txIDDedup
@@ -93,7 +73,7 @@ func benchmarkMapBlocks(b *testing.B, blockSize int, cfg TxParsingConfig) {
 		}
 	}
 	b.StopTimer()
-	test.ReportTxPerSecond(b)
+	test.ReportTxPerSecond(b, b.N)
 }
 
 func TestBlockMapping(t *testing.T) {

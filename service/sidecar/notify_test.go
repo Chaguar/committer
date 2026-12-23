@@ -120,7 +120,7 @@ func BenchmarkNotifier(b *testing.B) {
 		notifiedCount += len(res.TxStatusEvents)
 	}
 	b.StopTimer()
-	test.ReportTxPerSecond(b)
+	test.ReportTxPerSecond(b, b.N)
 }
 
 type notifierTestEnv struct {

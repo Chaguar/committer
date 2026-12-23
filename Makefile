@@ -34,6 +34,7 @@
 #   bench-preparer               - Run preparer benchmarks
 #   bench-sign                   - Run signature benchmarks
 #   bench-sidecar                - Run sidecar benchmarks
+#   bench-verifier               - Run signature verifier benchmarks
 #   bench-serialization          - Run serialization benchmarks
 #   bench-deliver                - Run delivery benchmarks
 #
@@ -224,7 +225,7 @@ ci-local: FORCE
 
 # Run load generation benchmarks.
 bench-loadgen: FORCE
-	$(go_cmd) test ./loadgen/... -bench "Benchmark.*" -run="^$$"
+	$(go_cmd) test ./loadgen/... -timeout 60m -bench "Benchmark.*" -run="^$$"
 
 # Run dependency detector benchmarks.
 bench-dep: FORCE
@@ -240,7 +241,11 @@ bench-sign: FORCE
 
 # Run sidecar benchmarks.
 bench-sidecar: FORCE
-	$(go_cmd) test ./service/sidecar/... -bench "Benchmark.*" -run "^$$"
+	$(go_cmd) test ./service/sidecar/... -timeout 60m -bench "Benchmark.*" -run "^$$"
+
+# Run signature verifier benchmarks.
+bench-verifier: FORCE
+	$(go_cmd) test ./service/verifier/... -bench "Benchmark.*" -run "^$$"
 
 # Run serialization benchmarks.
 bench-serialization: FORCE

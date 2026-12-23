@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package serialization_test
 
 import (
+	"runtime"
 	"testing"
 	"unicode/utf8"
 
@@ -18,6 +19,7 @@ import (
 
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/utils/serialization"
+	"github.com/Chaguar/committer/utils/signature"
 	"github.com/Chaguar/committer/utils/test"
 )
 
@@ -160,7 +162,7 @@ func FuzzUnwrapEnvelopeLiteConsistency(f *testing.F) {
 //
 // Run: go test -fuzz=FuzzUnwrapEnvelopeLiteNoPanic -fuzztime=30s ./utils/serialization/.
 func FuzzUnwrapEnvelopeLiteNoPanic(f *testing.F) {
-	f.Add(loadgenEnvelopes(f, 1)[0])
+	f.Add(loadgenEnvelopes(f, 1, signature.NoScheme)[0])
 	f.Add([]byte{})
 	f.Add([]byte("not a protobuf"))
 	f.Add([]byte{0x0a, 0x00})
@@ -193,37 +195,48 @@ func TestLoadgenEnvelopeConsistency(t *testing.T) {
 
 func BenchmarkUnwrapEnvelope(b *testing.B) {
 	flogging.ActivateSpec("fatal")
-	envelopes := loadgenEnvelopes(b, b.N)
-	b.ResetTimer()
-	for _, env := range envelopes {
-		_, _, err := serialization.UnwrapEnvelope(env)
-		if err != nil {
-			b.Fatal(err)
-		}
+	// The scheme sets the endorsement's size, so how many bytes each envelope holds.
+	for _, scheme := range signature.AllSchemes {
+		b.Run(scheme, func(b *testing.B) {
+			envelopes := loadgenEnvelopes(b, b.N, scheme)
+			b.ResetTimer()
+			for _, env := range envelopes {
+				_, _, err := serialization.UnwrapEnvelope(env)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.StopTimer()
+			test.ReportTxPerSecond(b, b.N)
+		})
 	}
-	b.StopTimer()
-	test.ReportTxPerSecond(b)
 }
 
 func BenchmarkUnwrapEnvelopeLite(b *testing.B) {
 	flogging.ActivateSpec("fatal")
-	envelopes := loadgenEnvelopes(b, b.N)
-	b.ResetTimer()
-	for _, env := range envelopes {
-		_, err := serialization.UnwrapEnvelopeLite(env)
-		if err != nil {
-			b.Fatal(err)
-		}
+	// The scheme sets the endorsement's size, so how many bytes each envelope holds.
+	for _, scheme := range signature.AllSchemes {
+		b.Run(scheme, func(b *testing.B) {
+			envelopes := loadgenEnvelopes(b, b.N, scheme)
+			b.ResetTimer()
+			for _, env := range envelopes {
+				_, err := serialization.UnwrapEnvelopeLite(env)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.StopTimer()
+			test.ReportTxPerSecond(b, b.N)
+		})
 	}
-	b.StopTimer()
-	test.ReportTxPerSecond(b)
 }
 
 // loadgenEnvelopes generates realistic serialized envelopes using the load
 // generator, matching how the sidecar benchmark produces test data.
-func loadgenEnvelopes(tb testing.TB, count int) [][]byte {
+func loadgenEnvelopes(tb testing.TB, count int, scheme signature.Scheme) [][]byte {
 	tb.Helper()
-	txs := workload.GenerateTransactions(tb, nil, count)
+	profile := workload.DefaultProfileWithScheme(uint32(runtime.NumCPU()), scheme) //nolint:gosec // int -> uint32.
+	txs := workload.GenerateTransactions(tb, profile, count)
 	block := workload.MapToOrdererBlock(1, txs)
 	return block.Data.Data
 }

@@ -145,3 +145,77 @@ func TestSlotBroadcast(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestSlotsAcquireCanceled(t *testing.T) {
+	t.Parallel()
+	w := NewSlots(10)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w.Acquire(ctx, 5)
+	require.Equal(t, int64(10), w.Load(t))
+}
+
+func TestSlotsCancelBeforeWait(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		drain bool
+	}{
+		{name: "acquire"},
+		{name: "wait till empty", drain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := NewSlots(1)
+			w.Store(t, 0)
+			ctx := newCancelOnErrContext(t, w)
+
+			done := make(chan any)
+			go func() {
+				defer close(done)
+				if tc.drain {
+					w.WaitTillEmpty(ctx)
+				} else {
+					w.Acquire(ctx, 1)
+				}
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("waiter missed the cancellation")
+			}
+			require.Zero(t, w.Load(t))
+		})
+	}
+}
+
+// cancelOnErrContext is canceled between the waiter's Err check and its Wait.
+type cancelOnErrContext struct {
+	context.Context //nolint:containedctx // wraps the test context.
+	cancel          context.CancelFunc
+	broadcasted     chan any
+}
+
+func newCancelOnErrContext(t *testing.T, w *Slots) *cancelOnErrContext {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	c := &cancelOnErrContext{Context: ctx, cancel: cancel, broadcasted: make(chan any)}
+	context.AfterFunc(ctx, func() {
+		w.Broadcast()
+		close(c.broadcasted)
+	})
+	return c
+}
+
+func (c *cancelOnErrContext) Err() error {
+	err := c.Context.Err()
+	c.cancel()
+	select {
+	case <-c.broadcasted:
+	case <-time.After(100 * time.Millisecond): // Broadcast is blocked by the waiter's lock.
+	}
+	return err
+}

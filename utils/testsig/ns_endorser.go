@@ -7,6 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 package testsig
 
 import (
+	"crypto/mldsa"
+	"crypto/x509"
+	"encoding/pem"
 	"math/big"
 	"strings"
 
@@ -50,6 +53,22 @@ func NewNsEndorserFromKey(scheme signature.Scheme, key []byte) (*NsEndorser, err
 		e = &keyEndorser{signer: &blsSigner{sk}}
 	case signature.Eddsa:
 		e = &keyEndorser{signer: &eddsaSigner{PrivateKey: key}}
+	case signature.Mldsa:
+		if block, _ := pem.Decode(key); block != nil {
+			if block.Type != "PRIVATE KEY" {
+				return nil, errors.Newf("unsupported ML-DSA signing key PEM block type: %s", block.Type)
+			}
+			key = block.Bytes
+		}
+		sk, err := x509.ParsePKCS8PrivateKey(key)
+		if err != nil {
+			return nil, errors.Wrap(err, "cannot parse ML-DSA signing key")
+		}
+		mldsaKey, ok := sk.(*mldsa.PrivateKey)
+		if !ok {
+			return nil, errors.New("signing key is not ML-DSA")
+		}
+		e = &mlDSAEndorser{key: mldsaKey}
 	default:
 		return nil, errors.Newf("scheme '%v' not supported", scheme)
 	}

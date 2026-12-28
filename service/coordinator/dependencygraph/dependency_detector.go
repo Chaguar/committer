@@ -122,6 +122,8 @@ func (keyToTx keyToTransactions) add(keys []string, tx *TransactionNode) {
 	}
 }
 
+// remove requires unique keys and assumes tx is registered under each key.
+// Otherwise, the single-entry fast path can delete another transaction's entry.
 func (keyToTx keyToTransactions) remove(keys []string, tx *TransactionNode) {
 	for _, k := range keys {
 		switch len(keyToTx[k]) {

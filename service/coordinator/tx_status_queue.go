@@ -8,14 +8,12 @@ package coordinator
 
 import (
 	"context"
-	"sync/atomic"
 
 	"github.com/Chaguar/committer/api/servicepb"
 )
 
 type txStatusQueue struct {
-	ch    chan *servicepb.TxStatusBatch
-	count atomic.Int32
+	ch chan *servicepb.TxStatusBatch
 }
 
 func newTxStatusQueue(size int) *txStatusQueue {
@@ -29,14 +27,8 @@ func (q *txStatusQueue) write(ctx context.Context, batch *servicepb.TxStatusBatc
 		return false
 	}
 
-	// Count before enqueueing so a fast reader cannot receive and decrement this
-	// batch before it has been counted. If the enqueue is canceled while blocked,
-	// roll the count back below.
-	count := txCount(batch)
-	q.count.Add(count)
 	select {
 	case <-ctx.Done():
-		q.count.Add(-count)
 		return false
 	case q.ch <- batch:
 		return true
@@ -52,18 +44,12 @@ func (q *txStatusQueue) read(ctx context.Context) (*servicepb.TxStatusBatch, boo
 	case <-ctx.Done():
 		return nil, false
 	case batch := <-q.ch:
-		q.count.Add(-txCount(batch))
 		return batch, true
 	}
 }
 
-func (q *txStatusQueue) readyCount() int32 {
-	return q.count.Load()
-}
-
-// drain removes and discards every batch currently buffered in the queue,
-// decrementing the ready count accordingly, and returns the total number of
-// statuses discarded. It never blocks: it stops as soon as the channel is empty.
+// drain discards queued batches and returns the number of results discarded.
+// It never blocks: it stops as soon as the queue is empty.
 //
 // This is used only while the sidecar stream is inactive (see
 // Service.NoPendingTransactionProcessing). Discarding is safe because a status
@@ -82,7 +68,6 @@ func (q *txStatusQueue) drain() int32 {
 		case batch := <-q.ch:
 			discarded += txCount(batch)
 		default:
-			q.count.Add(-discarded)
 			return discarded
 		}
 	}

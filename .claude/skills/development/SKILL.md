@@ -1,7 +1,8 @@
 ---
 name: development
 description: >-
-  Conventions for writing NEW Go code in the Chaguar Committer repo: code
+  Conventions for writing NEW Go code in the Chaguar Committer repo: long-term
+  maintainability (fix at the root, shape pass, self-review), code
   organization/ordering, concurrency (errgroup + context-aware channels), Go
   1.27 idioms, error handling, logging, and service/config/metrics structure.
   Use this skill BEFORE writing or modifying any Go source in this repository —
@@ -41,9 +42,85 @@ abstraction, stop:
 - **No functions-as-arguments / callbacks.** If logic must be pluggable, define an
   interface and pass a concrete implementation (Strategy pattern). Closures are fine
   *inside* one function; don't pass them across API boundaries.
-- **Explicit and a few lines longer beats compact and clever.** Guard clauses, early
-  returns, intermediate variables. Max ~3 levels of nesting; `gocognit` caps complexity
-  at 15.
+- **Plain beats clever; short and plain beats both.** Guard clauses, early returns,
+  intermediate variables. Max ~3 levels of nesting; `gocognit` caps complexity at 15.
+  Add a line only when it makes the code easier to follow. A line that carries nothing
+  is a cost.
+
+## You own this code for its whole life
+
+Treat every change as code you will maintain for years. You will be the next reader,
+the next debugger, and the author of the next change on top of it. Working code is the
+minimum. The goal is code the next change can build on without first untangling it.
+
+Complexity is never added in one step. It builds up from many small shortcuts that
+each looked harmless:
+- a workaround instead of a fix;
+- one more flag;
+- one more nesting level;
+- a comment instead of a clearer structure.
+
+Each one saves minutes now and costs every later change. A shortcut you take today
+makes your own next task slower and riskier. So:
+
+- **Fix the problem where it lives.** If a helper misleads callers, or a shared function
+  has the bug, fix that function, not your call site. A workaround plus a comment
+  explaining it leaves the trap in place for the next caller, and that caller is
+  usually you.
+- **After it works, make it shorter and flatter.** This is a separate step, done before
+  you call the change finished (see "Shape pass" below).
+- **Delete what changes nothing.** For every check, wrap, `select`, retry, field,
+  parameter or config knob you added, ask which test fails or which behavior changes
+  without it. If none does, delete it.
+- **Leave the surrounding code better, within scope.** If your change lands in a function
+  that is now too nested or too long, restructure the part you touch. Don't stack your
+  lines on top of the existing tangle. Unrelated cleanups go in a separate PR.
+
+### Shape pass
+
+Once the code works and the tests pass, reread each function you changed and rewrite
+it into the shortest form that still reads plainly. The linters catch only the extremes
+(`gocognit` 15, `revive` nesting). Most hard-to-follow code is well under those limits.
+
+Moves, in the order to try them:
+
+1. **Happy path on the left edge.** Handle errors and edge cases first and return. Flip
+   an `if` whose `else` returns. The last line is the normal `return`.
+2. **Turn a long `if`/`else if` chain into a `switch`**, or into a lookup table when the
+   branches differ only in data.
+3. **Replace a flag variable** that is set in one place and checked later with a direct
+   `return`, `continue`, or a call.
+4. **Use the construct a reader expects.** `continue` to skip the rest of an iteration,
+   not a `break` that happens to exit a one-pass loop. A plain receive, not a `select`
+   that never blocks.
+5. **Move a deeply nested block into its own function** when it is a distinct step. This
+   is the complexity exception in "Don't fragment" below.
+6. **Merge near-duplicate branches or loops** when they differ in one value.
+
+```go
+// BEFORE: three levels deep, happy path buried in the middle.
+for _, tx := range txs {
+	if tx.Ns != nil {
+		if ok := seen[tx.ID]; !ok {
+			if err := add(tx); err != nil {
+				return err
+			}
+			seen[tx.ID] = true
+		}
+	}
+}
+
+// AFTER: one level; each skip reason reads on its own line.
+for _, tx := range txs {
+	if tx.Ns == nil || seen[tx.ID] {
+		continue
+	}
+	if err := add(tx); err != nil {
+		return err
+	}
+	seen[tx.ID] = true
+}
+```
 
 ## Comments explain *why*, not *what*
 
@@ -405,6 +482,11 @@ Quick essentials:
 
 Before you consider the change done (see `AGENTS.md` and the Makefile):
 
+- **Shape pass** (see "You own this code for its whole life") on every function you
+  changed.
+- **Review your own diff for maintainability.** Run the probes in
+  [the pr-review maintainability reference](../pr-review/references/maintainability.md)
+  against your diff and fix what they find. A reviewer will run the same probes.
 - `make lint` (or `make lint-go`) — must pass with no errors.
 - **Do not run the full `make test` locally — it takes too long.** Run only the relevant
   unit and integration tests for the packages you touched (e.g.

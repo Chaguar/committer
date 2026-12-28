@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Chaguar/committer/integration/runner"
@@ -131,17 +132,12 @@ func registerAndCreateRuntime(t *testing.T, clusterConnection *testdb.Connection
 
 func waitForCommittedTxs(t *testing.T, c *runner.CommitterRuntime, waitForCount int) {
 	t.Helper()
-	currentNumberOfTxs := c.CountStatus(t, committerpb.Status_COMMITTED)
-	require.Eventually(
-		t,
-		func() bool {
-			committedTxs := c.CountStatus(t, committerpb.Status_COMMITTED)
-			t.Logf("Amount of committed txs: %d\n", committedTxs)
-			return committedTxs > currentNumberOfTxs+waitForCount
-		},
-		120*time.Second,
-		500*time.Millisecond,
-	)
+	ctx := t.Context()
+	currentNumberOfTxs := c.CountStatus(ctx, t, committerpb.Status_COMMITTED)
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		committedTxs := c.CountStatus(ctx, ct, committerpb.Status_COMMITTED)
+		require.Greater(ct, committedTxs, currentNumberOfTxs+waitForCount)
+	}, 120*time.Second, 500*time.Millisecond)
 	require.Zero(t, c.CountAlternateStatus(t, committerpb.Status_COMMITTED))
 }
 

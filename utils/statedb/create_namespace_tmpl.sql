@@ -6,12 +6,12 @@
 
 /*
 This SQL file is a template for creating a new namespace.
-We use strings.ReplaceAll(sqlTemplate, "${NAMESPACE_ID}", namespaceID) to fill in the the namespace ID.
+Go fills in the namespace ID and the function names.
 
-For each new namespace ID, we create a table ns_<namespace-ID> and three methods:
-- insert_ns_<namespace-ID>: Inserted new keys with version 0. Fails for keys that already exists.
-- update_ns_<namespace-ID>: Update existing keys. Fails for keys that doesn't exist.
-- validate_reads_ns_<namespace-ID>: Validate the key's version.
+Each namespace has a state table and three functions:
+- Insert new keys with version 0. Fails for keys that already exist.
+- Update existing keys with new values and versions.
+- Validate read versions.
 */
 
 CREATE TABLE IF NOT EXISTS ns_${NAMESPACE_ID}
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS ns_${NAMESPACE_ID}
     version BIGINT DEFAULT 0::BIGINT NOT NULL CHECK (version >= 0)
 )${SPLIT_INTO_TABLETS};
 
-CREATE OR REPLACE FUNCTION insert_ns_${NAMESPACE_ID}(
+CREATE OR REPLACE FUNCTION ${INSERT_STATES_FUNCTION}(
     IN _keys BYTEA[],
     IN _values BYTEA[]
 ) RETURNS BYTEA[]
@@ -44,7 +44,7 @@ EXCEPTION
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION update_ns_${NAMESPACE_ID}(
+CREATE OR REPLACE FUNCTION ${UPDATE_STATES_FUNCTION}(
     IN _keys BYTEA[],
     IN _values BYTEA[],
     IN _versions BIGINT[]
@@ -62,7 +62,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION validate_reads_ns_${NAMESPACE_ID}(
+CREATE OR REPLACE FUNCTION ${VALIDATE_READS_FUNCTION}(
     keys BYTEA[],
     versions BIGINT[]
 ) RETURNS INTEGER[]

@@ -9,8 +9,56 @@ package dependencygraph
 import (
 	"testing"
 
+	"github.com/Chaguar/common/api/applicationpb"
+	"github.com/Chaguar/common/api/committerpb"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDependencyDetectorKeepsOtherPolicyReaders(t *testing.T) {
+	t.Parallel()
+
+	const namespace = "asset"
+	for _, tc := range []struct {
+		name      string
+		metaFirst bool
+	}{
+		{name: "application namespace first"},
+		{name: "meta namespace first", metaFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reader := createTxForTest(t, 0, namespace, nil, nil, [][]byte{[]byte("first")})
+			explicitReader := createTxForTest(t, 1, namespace, nil, nil, [][]byte{[]byte("second")})
+			meta := &applicationpb.TxNamespace{
+				NsId:       committerpb.MetaNamespaceID,
+				ReadsOnly:  []*applicationpb.Read{{Key: []byte(namespace)}},
+				ReadWrites: []*applicationpb.ReadWrite{{Key: []byte("other")}},
+			}
+			app := explicitReader.Content.Namespaces[0]
+			if tc.metaFirst {
+				explicitReader.Content.Namespaces = []*applicationpb.TxNamespace{meta, app}
+			} else {
+				explicitReader.Content.Namespaces = []*applicationpb.TxNamespace{app, meta}
+			}
+			policyUpdate := createTxForTest(t, 2, committerpb.MetaNamespaceID, nil, [][]byte{[]byte(namespace)}, nil)
+
+			readerNode := newTransactionNode(reader)
+			explicitReaderNode := newTransactionNode(explicitReader)
+			policyUpdateNode := newTransactionNode(policyUpdate)
+			dd := newDependencyDetector()
+			dd.addWaitingTx(readerNode)
+			dd.addWaitingTx(explicitReaderNode)
+			want := TxNodeBatch{readerNode, explicitReaderNode}
+			require.ElementsMatch(t, want, dd.getDependenciesOf(policyUpdateNode))
+
+			dd.removeWaitingTx(TxNodeBatch{explicitReaderNode})
+			dependencies := dd.getDependenciesOf(policyUpdateNode)
+			require.Len(t, dependencies, 1)
+			require.Same(t, readerNode, dependencies[0])
+		})
+	}
+}
 
 func TestDependencyDetector(t *testing.T) {
 	t.Parallel()

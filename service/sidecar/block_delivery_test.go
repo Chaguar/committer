@@ -88,9 +88,7 @@ func TestBlockDelivery(t *testing.T) {
 		stream, err := deliverClient.DeliverFiltered(t.Context())
 		require.NoError(t, err)
 
-		require.NoError(t, stream.Send(&common.Envelope{}))
 		_, err = stream.Recv()
-		require.Error(t, err)
 		require.Equal(t, codes.Unimplemented, status.Code(err))
 	})
 
@@ -99,9 +97,7 @@ func TestBlockDelivery(t *testing.T) {
 		stream, err := deliverClient.DeliverWithPrivateData(t.Context())
 		require.NoError(t, err)
 
-		require.NoError(t, stream.Send(&common.Envelope{}))
 		_, err = stream.Recv()
-		require.Error(t, err)
 		require.Equal(t, codes.Unimplemented, status.Code(err))
 	})
 }

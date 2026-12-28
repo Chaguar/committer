@@ -492,6 +492,18 @@ func TestSignatureVerifierFatalDueToBadPolicy(t *testing.T) {
 	}, 2*time.Minute, 50*time.Millisecond)
 }
 
+func TestSignatureVerifierManagerDisconnectBeforeFirstResponse(t *testing.T) {
+	t.Parallel()
+	env := newSvMgrTestEnv(t, 1)
+	mock.RequireStreams(t, env.mockVerifier, 1)
+	env.requireConnectionMetrics(t, 0, connection.Connected, 0)
+
+	// Stop the stream before any response headers can commit the gRPC attempt.
+	env.grpcServers.ServersStop[0]()
+	test.ReserveWhileServerDown(t, env.grpcServers.Configs[0])
+	env.requireConnectionMetrics(t, 0, connection.Disconnected, 1)
+}
+
 func TestSignatureVerifierManagerPolicyUpdateAndRecover(t *testing.T) {
 	t.Parallel()
 	env := newSvMgrTestEnv(t, 3)

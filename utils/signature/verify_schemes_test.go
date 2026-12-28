@@ -25,6 +25,8 @@ import (
 	"github.com/Chaguar/committer/utils/testsig"
 )
 
+const publicKeyPEMType = "PUBLIC KEY"
+
 func TestNewNsVerifierFromKey(t *testing.T) {
 	t.Parallel()
 
@@ -77,7 +79,7 @@ func TestEcdsaVerifierErrors(t *testing.T) {
 		{
 			name: "invalid public key data",
 			pemData: pem.EncodeToMemory(&pem.Block{
-				Type:  "PUBLIC KEY",
+				Type:  publicKeyPEMType,
 				Bytes: []byte("invalid data"),
 			}),
 			expectedErr: "cannot parse public key",
@@ -99,7 +101,7 @@ func TestEcdsaVerifierErrors(t *testing.T) {
 		require.NoError(t, err)
 
 		pemBytes := pem.EncodeToMemory(&pem.Block{
-			Type:  "PUBLIC KEY",
+			Type:  publicKeyPEMType,
 			Bytes: pubKeyBytes,
 		})
 
@@ -136,6 +138,25 @@ func TestBlsVerifierErrors(t *testing.T) {
 			t.Parallel()
 			_, err := signature.NewNsVerifierFromKey(signature.Bls, tc.keyBytes)
 			require.ErrorContains(t, err, tc.expectedErr)
+		})
+	}
+}
+
+func TestEdDSAVerifierErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{name: "short key", size: ed25519.PublicKeySize - 1},
+		{name: "long key", size: ed25519.PublicKeySize + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			verifier, err := signature.NewNsVerifierFromKey(signature.Eddsa, make([]byte, tc.size))
+			require.ErrorContains(t, err, "invalid EdDSA public key length")
+			require.Nil(t, verifier)
 		})
 	}
 }
@@ -343,7 +364,7 @@ func TestRSAKeyRejection(t *testing.T) {
 	require.NoError(t, err)
 
 	pemBytes := pem.EncodeToMemory(&pem.Block{
-		Type:  "PUBLIC KEY",
+		Type:  publicKeyPEMType,
 		Bytes: pubKeyBytes,
 	})
 
@@ -369,7 +390,7 @@ func TestECDSACurveVariations(t *testing.T) {
 			pubKeyBytes, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
 			require.NoError(t, err)
 
-			pubKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubKeyBytes})
+			pubKeyPEM := pem.EncodeToMemory(&pem.Block{Type: publicKeyPEMType, Bytes: pubKeyBytes})
 
 			verifier, err := signature.NewNsVerifierFromKey(signature.Ecdsa, pubKeyPEM)
 			require.NoError(t, err)

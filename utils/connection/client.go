@@ -104,12 +104,12 @@ func NewLoadBalancedConnection(config *MultiClientConfig) (*grpc.ClientConn, err
 }
 
 // NewConnectionPerEndpoint creates a list of connections; one for each endpoint in the given config.
-func NewConnectionPerEndpoint(config *MultiClientConfig) ([]*grpc.ClientConn, error) {
+func NewConnectionPerEndpoint(config *MultiClientConfig, opts ...grpc.DialOption) ([]*grpc.ClientConn, error) {
 	d, err := NewDialInfo(config)
 	if err != nil {
 		return nil, err
 	}
-	return d.NewConnectionPerEndpoint()
+	return d.NewConnectionPerEndpoint(opts...)
 }
 
 // NewLoadBalancedConnection creates a connection with load balancing between the endpoints.
@@ -150,7 +150,7 @@ func (d *DialInfo) NewLoadBalancedConnection() (*grpc.ClientConn, error) {
 }
 
 // NewConnectionPerEndpoint creates a list of connections; one for each endpoint.
-func (d *DialInfo) NewConnectionPerEndpoint() ([]*grpc.ClientConn, error) {
+func (d *DialInfo) NewConnectionPerEndpoint(opts ...grpc.DialOption) ([]*grpc.ClientConn, error) {
 	tlsCreds, err := NewClientGRPCTransportCredentials(&d.TLS)
 	if err != nil {
 		return nil, err
@@ -158,10 +158,11 @@ func (d *DialInfo) NewConnectionPerEndpoint() ([]*grpc.ClientConn, error) {
 	connections := make([]*grpc.ClientConn, len(d.Endpoints))
 	for i, e := range d.Endpoints {
 		connections[i], err = NewConnection(ClientParameters{
-			Address:     e.Address(),
-			Creds:       tlsCreds,
-			Retry:       d.Retry,
-			FlowControl: d.FlowControl,
+			Address:        e.Address(),
+			Creds:          tlsCreds,
+			Retry:          d.Retry,
+			FlowControl:    d.FlowControl,
+			AdditionalOpts: opts,
 		})
 		if err != nil {
 			CloseConnectionsLog(connections[:i]...)

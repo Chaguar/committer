@@ -15,6 +15,7 @@ import (
 
 	"github.com/Chaguar/common/api/applicationpb"
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/tools/cryptogen"
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
 	"github.com/stretchr/testify/assert"
@@ -36,7 +37,6 @@ import (
 	"github.com/Chaguar/committer/utils/test"
 	"github.com/Chaguar/committer/utils/testapp"
 	"github.com/Chaguar/committer/utils/testdb"
-	"github.com/Chaguar/committer/utils/testsig"
 )
 
 type (
@@ -86,8 +86,10 @@ type (
 
 		// DBConnection configures the runtime to operate with a custom database connection.
 		DBConnection *testdb.Connection
-		// TLS configures the secure level between the components: none | tls | mtls
+		// TLSMode configures transport security between components: none | tls | mtls.
 		TLSMode string
+		// SignatureScheme selects the keys for TLS, channel MSPs, and raw namespace policies. Defaults to ECDSA.
+		SignatureScheme signature.Scheme
 		// CrashTest is true to indicate a service crash is expected, and not a failure.
 		CrashTest bool
 		// RateLimit configures rate limiting for services that support it (query, sidecar).
@@ -176,7 +178,16 @@ func NewRuntime(t *testing.T, conf *Config) *CommitterRuntime {
 	}
 
 	t.Log("create TLS manager and clients certificate")
-	credFactory := test.NewCredentialsFactory(t)
+	keyAlgorithm := cryptogen.ECDSA
+	switch conf.SignatureScheme {
+	case "", signature.Ecdsa:
+		conf.SignatureScheme = signature.Ecdsa
+	case signature.Mldsa:
+		keyAlgorithm = cryptogen.MLDSA65
+	default:
+		t.Fatalf("unsupported integration signature scheme %q", conf.SignatureScheme)
+	}
+	credFactory := test.NewCredentialsFactory(t, keyAlgorithm)
 	clientTLS, _ := credFactory.CreateClientCredentials(t, conf.TLSMode)
 	ordererServiceTLS, _ := credFactory.CreateServerCredentials(t, conf.TLSMode, "127.0.0.1")
 
@@ -190,6 +201,7 @@ func NewRuntime(t *testing.T, conf *Config) *CommitterRuntime {
 		ServerPerID:           2,
 		PeerOrganizationCount: max(2, conf.PeerOrganizationCount),
 		ChanID:                TestChannelName,
+		PublicKeyAlgorithm:    keyAlgorithm,
 		ClientTLSConfig:       clientTLS,
 		ServerTLSConfig:       ordererServiceTLS,
 		// The following OrdererConfig is used only by the config update tests.
@@ -258,7 +270,7 @@ func NewRuntime(t *testing.T, conf *Config) *CommitterRuntime {
 	s := &c.SystemConfig
 	s.DB.Name = c.DBEnv.DBConf.Database
 	s.DB.Username = c.DBEnv.DBConf.Username
-	s.DB.Password = c.DBEnv.DBConf.Password
+	s.DB.Password = string(c.DBEnv.DBConf.Password)
 	s.DB.LoadBalance = c.DBEnv.DBConf.LoadBalance
 	s.DB.Endpoints = c.DBEnv.DBConf.Endpoints
 	s.DB.TLS = c.DBEnv.DBConf.TLS
@@ -480,7 +492,7 @@ func (c *CommitterRuntime) AddOrUpdateNamespaces(t *testing.T, namespaces ...str
 	t.Helper()
 	for _, ns := range namespaces {
 		c.SystemConfig.Policy.NamespacePolicies[ns] = &workload.Policy{
-			Scheme: signature.Ecdsa,
+			Scheme: c.Config.SignatureScheme,
 			Seed:   c.SeedForCryptoGen.Int63(),
 		}
 	}
@@ -506,8 +518,7 @@ func (c *CommitterRuntime) CreateNamespacesAndCommit(t *testing.T, namespaces ..
 	)
 }
 
-// MakeAndSendTransactionsToOrderer creates a block with given transactions, send it to the committer,
-// and verify the result.
+// MakeAndSendTransactionsToOrderer signs and submits transactions, then checks their statuses.
 func (c *CommitterRuntime) MakeAndSendTransactionsToOrderer(
 	t *testing.T, txsNs [][]*applicationpb.TxNamespace, expectedStatus []committerpb.Status,
 ) []string {
@@ -515,16 +526,7 @@ func (c *CommitterRuntime) MakeAndSendTransactionsToOrderer(
 	txs := make([]*servicepb.LoadGenTx, len(txsNs))
 
 	for i, namespaces := range txsNs {
-		tx := &applicationpb.Tx{
-			Namespaces: namespaces,
-		}
-		if expectedStatus != nil && expectedStatus[i] == committerpb.Status_ABORTED_SIGNATURE_INVALID {
-			tx.Endorsements = make([]*applicationpb.Endorsements, len(namespaces))
-			for nsIdx := range namespaces {
-				tx.Endorsements[nsIdx] = testsig.CreateEndorsementsForThresholdRule([]byte("dummy"))[0]
-			}
-		}
-		txs[i] = c.TxBuilder.MakeTx(tx)
+		txs[i] = c.TxBuilder.MakeTx(&applicationpb.Tx{Namespaces: namespaces})
 	}
 
 	return c.SendTransactionsToOrderer(t, txs, expectedStatus)
@@ -668,9 +670,9 @@ func (c *CommitterRuntime) requireStreamBlocks(
 }
 
 // CountStatus returns the number of transactions with a given tx status.
-func (c *CommitterRuntime) CountStatus(t *testing.T, status committerpb.Status) int {
+func (c *CommitterRuntime) CountStatus(ctx context.Context, t test.TestingT, status committerpb.Status) int {
 	t.Helper()
-	return c.DBEnv.CountStatus(t, status)
+	return c.DBEnv.CountStatus(ctx, t, status)
 }
 
 // CountAlternateStatus returns the number of transactions not with a given tx status.

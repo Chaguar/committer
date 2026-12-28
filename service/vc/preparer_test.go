@@ -708,6 +708,44 @@ func TestPrepareSnapshotTx(t *testing.T) {
 	require.NotContains(t, preparedTxs.nsToReads, committerpb.MetaNamespaceID)
 }
 
+func TestPrepareIsolatesSnapshotRequests(t *testing.T) {
+	t.Parallel()
+
+	first := newSingleWriteTx("first", "ledger", 1)
+	snapshot := &servicepb.VcTx{
+		Ref:        committerpb.NewTxRef("snapshot", 2, 0),
+		Namespaces: []*applicationpb.TxNamespace{{NsId: committerpb.SnapshotNamespaceID}},
+	}
+	last := newSingleWriteTx("last", "ledger", 3)
+	trailingSnapshot := &servicepb.VcTx{
+		Ref:        committerpb.NewTxRef("trailing-snapshot", 4, 0),
+		Namespaces: []*applicationpb.TxNamespace{{NsId: committerpb.SnapshotNamespaceID}},
+	}
+
+	input := make(chan *servicepb.VcBatch, 2)
+	output := make(chan *preparedTransactions, 8)
+	metrics := newVCServiceMetrics(&queues{toPrepareTxs: input, preparedTxs: output})
+	p := newPreparer(input, output, metrics)
+	input <- &servicepb.VcBatch{Transactions: []*servicepb.VcTx{first, snapshot, snapshot, first, last}}
+	input <- &servicepb.VcBatch{Transactions: []*servicepb.VcTx{trailingSnapshot}}
+	close(input)
+
+	require.NoError(t, p.prepare(t.Context()))
+	require.Len(t, output, 4)
+	for _, tx := range []*servicepb.VcTx{first, snapshot, last, trailingSnapshot} {
+		prepared := <-output
+		id := TxID(tx.Ref.TxId)
+		require.Len(t, prepared.txIDToHeight, 1)
+		require.Equal(t, servicepb.NewHeightFromTxRef(tx.Ref), prepared.txIDToHeight[id])
+		require.Contains(t, prepared.txIDToNsNewWrites[id], tx.Namespaces[0].NsId)
+		for _, ids := range prepared.readToTxIDs {
+			for _, readOwner := range ids {
+				require.Contains(t, prepared.txIDToHeight, readOwner)
+			}
+		}
+	}
+}
+
 // TestPrepareSnapshotAbortTx verifies an abort TX keeps its own ReadWrite -- the row is the
 // ordered fact, so it must reach the committer unchanged rather than be replaced by a
 // synthesized SnapshotState -- and takes no _meta namespace-version dependency.
@@ -934,5 +972,14 @@ func BenchmarkPrepare(b *testing.B) {
 			b.StopTimer()
 			test.ReportTxPerSecond(b)
 		})
+	}
+}
+
+func newSingleWriteTx(key, nsID string, block uint64) *servicepb.VcTx {
+	return &servicepb.VcTx{
+		Ref: committerpb.NewTxRef(key, block, 0),
+		Namespaces: []*applicationpb.TxNamespace{{
+			NsId: nsID, ReadWrites: []*applicationpb.ReadWrite{{Key: []byte(key), Value: []byte(key)}},
+		}},
 	}
 }

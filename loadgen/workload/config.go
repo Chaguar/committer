@@ -159,7 +159,7 @@ type PolicyProfile struct {
 
 // Policy describes how to sign/verify a TX.
 // It supports a signing with a raw signing key, or via a local MSP.
-// Scheme can be a valid signature schemes (NONE, ECDSA, BLS, or EDDSA) or MSP to indicate using a local MSP.
+// Scheme selects a threshold scheme (NONE, ECDSA, BLS, EDDSA, ML-DSA) or a local MSP (MSP).
 // When Scheme is not MSP, we generate a key using the given Seed, or loading one if KeyPath is given,
 // ignoring MSPIdentities.
 // When Scheme is MSP, we load the signing identities from MSPIdentities, ignoring Seed and KeyPath.

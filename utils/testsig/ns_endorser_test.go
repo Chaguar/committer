@@ -7,7 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 package testsig
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"strings"
 	"testing"
@@ -85,6 +88,35 @@ func TestNewNsEndorserFromKey(t *testing.T) {
 			if tc.nilEndorser {
 				require.Nil(t, endorser.endorser)
 			}
+		})
+	}
+}
+
+func TestNewNsEndorserRejectsInvalidMLDSAKeys(t *testing.T) {
+	t.Parallel()
+	_, edKey, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	edDER, err := x509.MarshalPKCS8PrivateKey(edKey)
+	require.NoError(t, err)
+	mlDSADER, _ := NewKeyPair(signature.Mldsa)
+
+	for _, tc := range []struct {
+		name string
+		key  []byte
+		want string
+	}{
+		{name: "malformed PKCS#8", key: []byte("not DER"), want: "cannot parse ML-DSA signing key"},
+		{name: "Ed25519 PKCS#8", key: edDER, want: "signing key is not ML-DSA"},
+		{
+			name: "unsupported PEM label",
+			key:  pem.EncodeToMemory(&pem.Block{Type: "ML-DSA PRIVATE KEY", Bytes: mlDSADER}),
+			want: "unsupported ML-DSA signing key PEM block type: ML-DSA PRIVATE KEY",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := NewNsEndorserFromKey(signature.Mldsa, tc.key)
+			require.ErrorContains(t, err, tc.want)
 		})
 	}
 }

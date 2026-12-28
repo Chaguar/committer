@@ -7,6 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 package testsig
 
 import (
+	"crypto/mldsa"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
@@ -45,6 +47,29 @@ func TestEndToEnd(t *testing.T) {
 			require.NoError(t, v.VerifyNs(txID, tx, 0))
 		})
 	}
+}
+
+func TestMLDSASeededKeys(t *testing.T) {
+	t.Parallel()
+	priv, pub := NewKeyPairWithSeed(signature.Mldsa, 23)
+	samePriv, samePub := NewKeyPairWithSeed(signature.Mldsa, 23)
+	require.Equal(t, priv, samePriv)
+	require.Equal(t, pub, samePub)
+	otherPriv, otherPub := NewKeyPairWithSeed(signature.Mldsa, 24)
+	require.NotEqual(t, priv, otherPriv)
+	require.NotEqual(t, pub, otherPub)
+	decoded, err := x509.ParsePKIXPublicKey(pub)
+	require.NoError(t, err)
+	key, ok := decoded.(*mldsa.PublicKey)
+	require.True(t, ok)
+	require.Equal(t, mldsa.MLDSA65(), key.Parameters())
+
+	signer, err := NewNsEndorserFromKey(signature.Mldsa, priv)
+	require.NoError(t, err)
+	msg := []byte("original message")
+	endorsed, err := signer.Endorse(msg)
+	require.NoError(t, err)
+	require.NoError(t, mldsa.Verify(key, msg, endorsed.EndorsementsWithIdentity[0].Endorsement, nil))
 }
 
 func TestEcdsaPem(t *testing.T) {

@@ -24,6 +24,7 @@ import (
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/utils/signature"
 	"github.com/Chaguar/committer/utils/test"
+	"github.com/Chaguar/committer/utils/testsig"
 )
 
 // testChannelID is a shared channel ID used by sidecar mapping/relay tests.
@@ -531,6 +532,103 @@ func TestSystemNamespaceFormValidation(t *testing.T) {
 				)
 				require.Empty(t, mappedBlock.block.Txs)
 			}
+		})
+	}
+}
+
+func TestCheckMetaNamespaceThresholdKey(t *testing.T) {
+	t.Parallel()
+	_, der := testsig.NewKeyPair(signature.Mldsa)
+	_, ed25519Key := testsig.NewKeyPair(signature.Eddsa)
+
+	for _, tc := range []struct {
+		name           string
+		scheme         signature.Scheme
+		key            []byte
+		expectedStatus committerpb.Status
+	}{
+		{"valid ML-DSA SPKI", signature.Mldsa, der, statusNotYetValidated},
+		{
+			"truncated ML-DSA SPKI", signature.Mldsa, der[:len(der)-1],
+			committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID,
+		},
+		{"valid EdDSA key", signature.Eddsa, ed25519Key, statusNotYetValidated},
+		{
+			"short EdDSA key", signature.Eddsa, ed25519Key[:len(ed25519Key)-1],
+			committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID,
+		},
+		{
+			"long EdDSA key", signature.Eddsa, append(slices.Clone(ed25519Key), 0),
+			committerpb.Status_MALFORMED_NAMESPACE_POLICY_INVALID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pol := &applicationpb.NamespacePolicy{Rule: &applicationpb.NamespacePolicy_ThresholdRule{
+				ThresholdRule: &applicationpb.ThresholdRule{Scheme: tc.scheme, PublicKey: tc.key},
+			}}
+			ns := &applicationpb.TxNamespace{
+				NsId:       committerpb.MetaNamespaceID,
+				ReadWrites: []*applicationpb.ReadWrite{{Key: []byte("2"), Value: protoutil.MarshalOrPanic(pol)}},
+			}
+			require.Equal(t, tc.expectedStatus, checkMetaNamespace(ns))
+		})
+	}
+}
+
+func TestNamespacePolicyUpdateWithDataWrite(t *testing.T) {
+	t.Parallel()
+
+	const userNamespace = "ns1"
+	for _, tc := range []struct {
+		name          string
+		updatedNS     string
+		policyVersion *uint64
+		userFirst     bool
+		useReadWrite  bool
+		want          committerpb.Status
+	}{
+		{name: "different namespace", updatedNS: "ns2", want: statusNotYetValidated},
+		{
+			name:      "create policy and blind write in the same namespace",
+			updatedNS: userNamespace,
+			want:      committerpb.Status_MALFORMED_NAMESPACE_POLICY_UPDATE_WITH_DATA_WRITE,
+		},
+		{
+			name:          "read-write before updating existing policy in the same namespace",
+			updatedNS:     userNamespace,
+			policyVersion: new(uint64(0)),
+			userFirst:     true,
+			useReadWrite:  true,
+			want:          committerpb.Status_MALFORMED_NAMESPACE_POLICY_UPDATE_WITH_DATA_WRITE,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			meta := &applicationpb.TxNamespace{
+				NsId: committerpb.MetaNamespaceID,
+				ReadWrites: []*applicationpb.ReadWrite{{
+					Key:     []byte(tc.updatedNS),
+					Version: tc.policyVersion,
+					Value:   defaultNsValidPolicy(),
+				}},
+			}
+			if tc.updatedNS != userNamespace {
+				meta.ReadsOnly = []*applicationpb.Read{{Key: []byte(userNamespace)}}
+			}
+			user := &applicationpb.TxNamespace{NsId: userNamespace}
+			if tc.useReadWrite {
+				user.ReadWrites = []*applicationpb.ReadWrite{{Key: []byte("balance")}}
+			} else {
+				user.BlindWrites = []*applicationpb.Write{{Key: []byte("balance")}}
+			}
+			namespaces := []*applicationpb.TxNamespace{meta, user}
+			if tc.userFirst {
+				namespaces[0], namespaces[1] = namespaces[1], namespaces[0]
+			}
+			tx := &applicationpb.Tx{Namespaces: namespaces, Endorsements: dummyEndorsements(len(namespaces))}
+			require.Equal(t, tc.want, verifyTxForm(tx))
 		})
 	}
 }

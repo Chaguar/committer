@@ -33,17 +33,12 @@ WHERE db_name = $1`
 // rejectSnapshotIfPriorNotCheckpointed gates a new _snapshot request so that at
 // most one snapshot lifecycle is active. The request is accepted only when the
 // latest _snapshot record (tracked via statedb.LatestSnapshotPointerKey) is
-// CHECKPOINTED, or none exists yet; otherwise the incoming snapshot transaction
-// is rejected WITHOUT creating a snapshot database or writing a _snapshot record.
+// CHECKPOINTED or ABORTED, or none exists yet. A rejected request creates
+// neither a snapshot database nor a _snapshot record.
 //
 // The incoming _snapshot write is removed from vTx.newWrites and its status is
 // set in vTx.invalidTxStatus, so the normal status path reports the rejection
 // and createSnapshotIfPresent then sees an empty newWrites and no-ops.
-//
-// Rejection status:
-//   - COMPLETED latest record (finished but never checkpointed) -> NO_CHECKPOINT.
-//   - any other non-CHECKPOINTED state (UNSPECIFIED/PENDING/IN_PROGRESS/FAILED)
-//     or a record that fails to decode -> IN_PROGRESS (conservative).
 //
 // The latest-snapshot pointer is written atomically with the _snapshot row it
 // targets (see setLatestSnapshotKeyIfPresent in database.go), so this lookup is
@@ -54,7 +49,7 @@ WHERE db_name = $1`
 func (db *database) rejectSnapshotIfPriorNotCheckpointed(
 	ctx context.Context, vTx *validatedTransactions,
 ) error {
-	// A snapshot TX is submitted standalone (one transaction, one new-write entry).
+	// The preparer sends each snapshot request in its own batch, with one new-write entry.
 	if len(vTx.newWrites) != 1 {
 		return nil
 	}
@@ -79,50 +74,30 @@ func (db *database) rejectSnapshotIfPriorNotCheckpointed(
 		return nil
 	}
 
-	blockStatus, err := db.determineSnapshotStatus(ctx)
+	open, err := db.isLatestSnapshotOpen(ctx)
 	if err != nil {
 		return err
 	}
-	if blockStatus == committerpb.Status_STATUS_UNSPECIFIED {
-		return nil // no prior snapshot, or the latest one's lifecycle is closed -> accept.
+	if !open {
+		return nil
 	}
 
-	vTx.updateInvalidTxs([]TxID{incomingTxID}, blockStatus)
+	// Local hashing progress must not change persisted verdicts or later snapshot digests.
+	vTx.updateInvalidTxs([]TxID{incomingTxID}, committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT)
 	return nil
 }
 
-// determineSnapshotStatus looks up the latest _snapshot record via the
-// statedb.LatestSnapshotPointerKey pointer and returns the rejection status the
-// incoming request should receive, or STATUS_UNSPECIFIED when the request may
-// proceed (no prior snapshot ever accepted, or the latest one's lifecycle is closed).
-//
-// Closed means CHECKPOINTED or ABORTED: nothing further will happen to that snapshot.
-// ABORTED is the only exit for a snapshot that can never be hashed, which would otherwise
-// reject every later request forever.
-//
-// A pointer that names a missing row, or a row whose value fails to decode, is
-// an invariant violation (the pointer is written atomically with its row; see
-// setLatestSnapshotKeyIfPresent) or storage corruption, not a normal rejection
-// outcome. Both are returned as errors -- never silently mapped to a
-// conservative rejection status -- so the batch fails/retries instead of
-// masking the anomaly.
-func (db *database) determineSnapshotStatus(ctx context.Context) (committerpb.Status, error) {
+// isLatestSnapshotOpen reports whether a prior snapshot exists and has not been
+// checkpointed or aborted. A dangling pointer or undecodable record is a hard
+// error, not an absent or open snapshot.
+func (db *database) isLatestSnapshotOpen(ctx context.Context) (bool, error) {
 	state, err := db.snapshotState.ReadLatest(ctx)
-	if err != nil {
-		return committerpb.Status_STATUS_UNSPECIFIED, err
-	}
-	if state == nil {
-		return committerpb.Status_STATUS_UNSPECIFIED, nil // no snapshot has ever been accepted.
+	if err != nil || state == nil {
+		return false, err
 	}
 
-	switch state.Status {
-	case committerpb.SnapshotState_CHECKPOINTED, committerpb.SnapshotState_ABORTED:
-		return committerpb.Status_STATUS_UNSPECIFIED, nil
-	case committerpb.SnapshotState_COMPLETED:
-		return committerpb.Status_REJECTED_SNAPSHOT_NO_CHECKPOINT, nil
-	default:
-		return committerpb.Status_REJECTED_SNAPSHOT_IN_PROGRESS, nil
-	}
+	return state.Status != committerpb.SnapshotState_CHECKPOINTED &&
+		state.Status != committerpb.SnapshotState_ABORTED, nil
 }
 
 // createSnapshotIfPresent detects a _snapshot record in the batch's
@@ -132,11 +107,10 @@ func (db *database) determineSnapshotStatus(ctx context.Context) (committerpb.St
 // with the snapshot txID by the normal db.commit path, giving the invariant
 // txID committed <=> snapshot database exists <=> PENDING record.
 //
-// The sidecar drains before and after a snapshot TX, so it is submitted
-// standalone: its batch holds exactly one transaction (one new-write entry) and
-// the preparer adds exactly one _snapshot record (key = tx_id) for it. We short-
-// circuit unless newWrites has exactly one entry and act on that single record
-// rather than scanning every write.
+// Sidecar drains before and after submitting a snapshot request. A VC can still
+// hold a replay of an earlier transaction, so the preparer sends the request in
+// its own batch with one new _snapshot record (key = tx_id). That lets us skip
+// batches with more than one new-write entry without scanning every write.
 //
 // The incoming record value carries only TxRef with status UNSPECIFIED (the
 // preparer sets no status). This function is called exactly once per batch,
@@ -147,9 +121,6 @@ func (db *database) determineSnapshotStatus(ctx context.Context) (committerpb.St
 // this returns an error, batch is not committed, txID stays uncommitted, and the
 // coordinator retries the snapshot; this path does not self-recover.
 func (db *database) createSnapshotIfPresent(ctx context.Context, newWrites transactionToWrites) error {
-	// A snapshot TX is submitted standalone: the sidecar drains before and after it,
-	// so its batch contains exactly one transaction and hence one new-write entry.
-	// Any other count means there is no _snapshot record to act on.
 	if len(newWrites) != 1 {
 		return nil
 	}
@@ -169,9 +140,8 @@ func (db *database) createSnapshotIfPresent(ctx context.Context, newWrites trans
 	return nil
 }
 
-// snapshotWriteInBatch returns the single snapshot-request write in newWrites, if any. A
-// snapshot request is submitted standalone, so at most one transaction in the batch
-// carries one, and the preparer adds exactly one key/value pair (key = tx_id) for it.
+// snapshotWriteInBatch returns the snapshot-request write in newWrites, if any.
+// The preparer sends each snapshot request on its own with one key/value pair.
 func snapshotWriteInBatch(newWrites transactionToWrites) (*namespaceWrites, bool) {
 	for _, nsWrites := range newWrites {
 		w := nsWrites[committerpb.SnapshotNamespaceID]

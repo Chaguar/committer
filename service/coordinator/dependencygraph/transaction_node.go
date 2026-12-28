@@ -167,6 +167,7 @@ func (n *TransactionNode) isDependencyFree() bool {
 
 func readAndWriteKeys(txNamespaces []*applicationpb.TxNamespace) readWriteKeys {
 	var readOnlyKeys, writeOnlyKeys, readAndWriteKeys []string //nolint:prealloc
+	explicitMetaReads := collectExplicitMetaReads(txNamespaces)
 
 	for _, ns := range txNamespaces {
 		// To establish a clear dependency between namespace lifecycle transactions (involving creating,
@@ -186,7 +187,15 @@ func readAndWriteKeys(txNamespaces []*applicationpb.TxNamespace) readWriteKeys {
 		// for all previously submitted transactions to be processed before submitting a config block, and
 		// waits for that block to comnitted before sending new transactions. Therefore, we do not need to
 		// track dependencies between meta-namespace and configuration transactions.
-		if !committerpb.IsSystemNamespace(ns.NsId) {
+		//
+		// The sidecar rejects duplicate keys in the submitted transaction. It still
+		// allows a transaction to write data in ns1, read ns1's policy, and update
+		// ns2's policy. The graph normally adds a read of ns1's policy to order
+		// data writes against policy changes. If the transaction already reads
+		// (_meta, ns1), skip the extra read to preserve keyToTransactions.remove's
+		// unique-key requirement.
+		_, alreadyReadsPolicy := explicitMetaReads[ns.NsId]
+		if !alreadyReadsPolicy && !committerpb.IsSystemNamespace(ns.NsId) {
 			readOnlyKeys = append(readOnlyKeys, constructCompositeKey(committerpb.MetaNamespaceID, []byte(ns.NsId)))
 		}
 
@@ -210,6 +219,26 @@ func readAndWriteKeys(txNamespaces []*applicationpb.TxNamespace) readWriteKeys {
 	}
 }
 
+func collectExplicitMetaReads(txNamespaces []*applicationpb.TxNamespace) map[string]struct{} {
+	// An overlap requires both _meta and an application namespace.
+	if len(txNamespaces) < 2 {
+		return nil
+	}
+
+	for _, ns := range txNamespaces {
+		if ns.NsId != committerpb.MetaNamespaceID || len(ns.ReadsOnly) == 0 {
+			continue
+		}
+		reads := make(map[string]struct{}, len(ns.ReadsOnly))
+		for _, read := range ns.ReadsOnly {
+			reads[string(read.Key)] = struct{}{}
+		}
+		return reads
+	}
+
+	return nil
+}
+
 func (rw *readWriteKeys) size() int {
 	return len(rw.readsOnly) + len(rw.readsAndWrites) + len(rw.writesOnly)
 }
@@ -220,7 +249,7 @@ func constructCompositeKey(ns string, key []byte) string {
 	// We pre-allocate the buffer to prevent multiple allocations.
 	sb.Grow(1 + len(ns) + len(key))
 	// We encode the namespace as length-value to ensure 1:1 transformation.
-	// The maximum namespace length is 60, so it can fit in one byte.
+	// The validated namespace length fits in one byte.
 	// The key length is implicit as it is encoded with the remaining bytes.
 	sb.WriteByte(byte(len(ns)))
 	sb.WriteString(ns)

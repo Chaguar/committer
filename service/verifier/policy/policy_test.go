@@ -8,6 +8,8 @@ package policy
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/Chaguar/common/api/applicationpb"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/utils/signature"
+	"github.com/Chaguar/committer/utils/statedb"
 	"github.com/Chaguar/committer/utils/test"
 	"github.com/Chaguar/committer/utils/testsig"
 )
@@ -86,7 +89,7 @@ func TestParsePolicyItem(t *testing.T) {
 
 	for _, ns := range []string{
 		"x", "abc_d", "a5_9z",
-		"not_too_long_namespace_namespace_id_0123456789_0123456789_01",
+		strings.Repeat("a", 55),
 	} {
 		t.Run(fmt.Sprintf("valid ns: '%s'", ns), func(t *testing.T) {
 			pd := MakePolicy(t, ns, p)
@@ -97,7 +100,7 @@ func TestParsePolicyItem(t *testing.T) {
 
 	for _, ns := range []string{
 		"", "abc_$", "a-", "go!", "My Namespace", "my name", "ABC_D", "new\nline",
-		"____too_long_namespace_namespace_id_0123456789_0123456789_012",
+		strings.Repeat("a", 56),
 		committerpb.MetaNamespaceID, committerpb.ConfigNamespaceID,
 		committerpb.SnapshotNamespaceID, committerpb.CheckpointNamespaceID,
 	} {
@@ -115,6 +118,27 @@ func TestParsePolicyItem(t *testing.T) {
 		_, err := CreateNamespaceVerifier(pd, nil)
 		require.Error(t, err)
 	})
+}
+
+func TestNamespaceSQLIdentifierLength(t *testing.T) {
+	t.Parallel()
+	nsID := strings.Repeat("a", maxNamespaceIDLength)
+	query := statedb.MakeNsTablesQuery(nsID, 0)
+	require.NotContains(t, query, "${")
+	declarations := regexp.MustCompile(`(?m)^CREATE (?:TABLE IF NOT EXISTS|(?:OR REPLACE )?FUNCTION) ([a-z0-9_]+)`)
+	matches := declarations.FindAllStringSubmatch(query, -1)
+	require.Len(t, matches, 4)
+
+	names := make([]string, 0, len(matches))
+	for _, match := range matches {
+		require.LessOrEqual(t, len(match[1]), 63, "identifier: %s", match[1])
+		names = append(names, match[1])
+	}
+	tableName := statedb.TableName(nsID)
+	require.ElementsMatch(t, []string{tableName, "val_ns_" + nsID, "ins_ns_" + nsID, "upd_ns_" + nsID}, names)
+
+	// The PRIMARY KEY declaration also generates a schema-scoped index name.
+	require.LessOrEqual(t, len(tableName+"_pkey"), 63)
 }
 
 // TestParseChannelPolicy covers the config-block channel policies resolved by the

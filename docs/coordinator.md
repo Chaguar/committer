@@ -130,9 +130,10 @@ Task 2 step **e**.
 
 The coordinator handles this feedback in three steps:
 
-1. Forward the batch to the sidecar, even if it has no statuses. Drop it only if it has neither statuses nor feedback.
-2. Use the feedback's `TxRef` to remove the checkpoint from `txBeingValidated` and release its dependency-graph node.
-   Otherwise, a retry would wait forever on the old node's writes.
+1. Use the feedback's `TxRef` to remove the checkpoint from the responding VC worker's `txBeingValidated` map.
+   If the worker no longer tracks it, discard the feedback.
+2. Forward the remaining batch, including valid ordinary results. Drop it only if it has neither results nor feedback.
+   After enqueueing the batch, release the tracked checkpoint's dependency-graph node so a retry does not wait on it.
 3. Count the feedback as one transaction when updating `numTxsInProgress` and the status queue's count. The `txCount`
    helper handles both statuses and feedback. Without this count, the coordinator would never report idle after a hold,
    and the sidecar could not restart its session.
@@ -210,7 +211,7 @@ GetConfigTransaction(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*
 ```go
 NoPendingTransactionProcessing(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*wrapperspb.BoolValue, error)
 ```
-  * This API returns true when all previously submitted transactions have been processed. It is polled by the Sidecar during recovery, while no block-processing stream is active. Because the Validator-Committer keeps producing statuses into the coordinator's bounded status queue even when no stream is draining it, each call drains and discards any queued statuses. This frees the blocked Validator-Committer writers so processing can complete; discarding is safe because the statuses are already durable in the state database and the Sidecar recovers them from there. Without this drain, a backlog larger than the queue capacity would deadlock the recovery handshake.
+  * This API returns true once all transactions admitted to downstream queues have produced a result and no results remain queued for the next stream. During recovery, while no block-processing stream is active, each poll drains queued results so a full queue cannot block Validator-Committer writers. The Sidecar queries the state database for durable statuses and replays unfinished blocks, including transactions received but not admitted before disconnect.
 
 ## 7. Failure and Recovery
 

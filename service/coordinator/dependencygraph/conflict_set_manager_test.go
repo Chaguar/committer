@@ -445,7 +445,7 @@ func TestConflictSetIgnoresInvalidFeedback(t *testing.T) {
 			t.Log("Step 3: Ignore rejected, duplicate, and waiting feedback")
 			env.validatedTxs <- TxNodeBatch{rejected, a, a, x}
 			test.EventuallyIntMetric(t, 1, env.metrics.gdgValidatedTxProcessedTotal, 2*time.Second, 10*time.Millisecond)
-			test.RequireIntMetricValue(t, 3, env.metrics.gdgWaitingTxCount)
+			test.EventuallyIntMetric(t, 3, env.metrics.gdgWaitingTxCount, 2*time.Second, 10*time.Millisecond)
 			requireNoConflictSets(t, env.outgoing)
 
 			// Step 4: Complete the prerequisite while ignoring waiting feedback in either order.

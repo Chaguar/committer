@@ -332,9 +332,10 @@ func TestCoordinatorServiceValidTx(t *testing.T) {
 		committerpb.NewTxStatus(committerpb.Status_COMMITTED, "tx1", 1, 0),
 	}, nil)
 
-	test.RequireIntMetricValue(t, preMetricsValue+1, env.coordinator.metrics.transactionCommittedTotal.WithLabelValues(
+	// The coordinator counts a status after sending it, so the counter trails the received status.
+	test.EventuallyIntMetric(t, preMetricsValue+1, env.coordinator.metrics.transactionCommittedTotal.WithLabelValues(
 		committerpb.Status_COMMITTED.String(),
-	))
+	), 10*time.Second, 100*time.Millisecond)
 
 	_, err = env.coordinator.SetLastCommittedBlockNumber(ctx, &servicepb.BlockRef{Number: 1})
 	require.NoError(t, err)
@@ -627,8 +628,10 @@ func TestCoordinatorServiceDependentOrderedTxs(t *testing.T) {
 		for txID, txStatus := range status {
 			require.Equal(t, committerpb.Status_COMMITTED, txStatus.Status, txID)
 		}
-		test.RequireIntMetricValue(t, expectedReceived,
-			env.coordinator.metrics.transactionCommittedTotal.WithLabelValues(committerpb.Status_COMMITTED.String()))
+		// The coordinator counts a status after sending it, so the counter trails the received status.
+		test.EventuallyIntMetric(t, expectedReceived,
+			env.coordinator.metrics.transactionCommittedTotal.WithLabelValues(committerpb.Status_COMMITTED.String()),
+			10*time.Second, 100*time.Millisecond)
 	}
 
 	// Assert that the dependent TX chain reached the mock VC in the correct

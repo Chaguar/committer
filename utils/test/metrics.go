@@ -234,6 +234,8 @@ type ExpectedConn struct {
 }
 
 // RequireConnectionMetrics waits for a connection status and a specified number of failures.
+// Both are checked in one condition: [monitoring.ConnectionMetrics.Disconnected] sets the status before
+// it counts the failure, so the failure total trails the status.
 func RequireConnectionMetrics(
 	t *testing.T,
 	label string,
@@ -246,9 +248,10 @@ func RequireConnectionMetrics(
 	connFailure, err := connMetrics.FailureTotal.GetMetricWithLabelValues(label)
 	require.NoError(t, err)
 
-	EventuallyIntMetric(t, expected.Status, connStatus, 30*time.Second, 200*time.Millisecond)
-	RequireIntMetricValue(t, expected.FailureTotal, connFailure)
-	RequireIntMetricValue(t, expected.Status, connStatus)
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		require.Equal(ct, expected.Status, GetIntMetricValue(ct, connStatus))
+		require.Equal(ct, expected.FailureTotal, GetIntMetricValue(ct, connFailure))
+	}, 30*time.Second, 200*time.Millisecond)
 }
 
 // WaitForConnections waits for a connection metric to have the required number of connected labels.

@@ -364,7 +364,7 @@ func TestValidatorCommitterManagerRecovery(t *testing.T) {
 	test.RequireProtoElementsMatch(t, expectedTxsStatus, actualTxsStatus)
 
 	txProcessedTotalMetric := env.validatorCommitterManager.config.metrics.vcs.processedTotal
-	txTotal := test.GetIntMetricValue(t, txProcessedTotalMetric)
+	test.EventuallyIntMetric(t, numTxs, txProcessedTotalMetric, 5*time.Second, 100*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	t.Cleanup(cancel)
@@ -378,7 +378,7 @@ func TestValidatorCommitterManagerRecovery(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Never(t, func() bool {
-		return test.GetIntMetricValue(t, txProcessedTotalMetric) > txTotal
+		return test.GetIntMetricValue(t, txProcessedTotalMetric) > numTxs
 	}, 2*time.Second, 1*time.Second)
 }
 

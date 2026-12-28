@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/utils/channel"
 
 	"github.com/Chaguar/committer/api/servicepb"
 	"github.com/Chaguar/committer/utils"
-	"github.com/Chaguar/committer/utils/channel"
 )
 
 type (

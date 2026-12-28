@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/Chaguar/common/utils/retry"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/deliver"
 )
 

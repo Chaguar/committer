@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Chaguar/common/api/types"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/Chaguar/common/utils/testcrypto"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
 	"github.com/stretchr/testify/assert"
@@ -23,7 +24,6 @@ import (
 
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/mock"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/connection"
 	"github.com/Chaguar/committer/utils/deliver"
 	"github.com/Chaguar/committer/utils/deliverorderer"

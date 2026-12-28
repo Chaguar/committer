@@ -12,10 +12,10 @@ import (
 	"testing/synctest"
 
 	"github.com/Chaguar/common/api/committerpb"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Chaguar/committer/api/servicepb"
-	"github.com/Chaguar/committer/utils/channel"
 )
 
 func TestTxStatusQueuePreservesBatchOrder(t *testing.T) {

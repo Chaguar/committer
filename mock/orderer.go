@@ -22,6 +22,7 @@ import (
 	"github.com/Chaguar/common/msp"
 	"github.com/Chaguar/common/protoutil"
 	"github.com/Chaguar/common/tools/cryptogen"
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/Chaguar/common/utils/testcrypto"
 	"github.com/cockroachdb/errors"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
@@ -31,7 +32,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Chaguar/committer/utils"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/grpcerror"
 	"github.com/Chaguar/committer/utils/ordererdial"
 	"github.com/Chaguar/committer/utils/serialization"

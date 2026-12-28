@@ -10,6 +10,7 @@ import (
 	"context"
 	"sync/atomic"
 
+	"github.com/Chaguar/common/utils/channel"
 	"github.com/cockroachdb/errors"
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
@@ -17,7 +18,6 @@ import (
 	"github.com/Chaguar/committer/api/servicepb"
 	"github.com/Chaguar/committer/loadgen/metrics"
 	"github.com/Chaguar/committer/loadgen/workload"
-	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/connection"
 )
 

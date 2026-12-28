@@ -162,12 +162,12 @@ gh api -X POST /repos/Chaguar/committer/pulls/<PR_NUMBER>/reviews --input /tmp/r
 
 ## Review Scope and Prioritization
 
-| Priority | File Types                                                              | Review Depth |
-|----------|-------------------------------------------------------------------------|--------------|
-| **Critical** | `service/*/` core logic,`github.com/Chaguar/common/utils/channel/`, stored procedures             | Line-by-line, verify concurrency safety |
+| Priority | File Types | Review Depth |
+|----------|-----------|--------------|
+| **Critical** | `service/*/` core logic, `github.com/Chaguar/common/utils/channel/`, stored procedures | Line-by-line, verify concurrency safety |
 | **High** | gRPC handlers, error handling boundaries, DB queries, proto definitions | Verify patterns match standards, check backward compat |
-| **Medium** | Configuration, CLI commands, test utilities                             | Check correctness and coverage |
-| **Lower** | Documentation, generated code                                           | Scan for accuracy |
+| **Medium** | Configuration, CLI commands, test utilities | Check correctness and coverage |
+| **Lower** | Documentation, generated code | Scan for accuracy |
 
 For non-code PRs (docs, CI, Makefile only), skip concurrency/security/config checklists. Focus on accuracy and consistency.
 

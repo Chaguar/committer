@@ -54,8 +54,8 @@ type hasher struct {
 // state is written for the attempt.
 //
 // Hashed set (see listHashedTables for the rule): every user namespace's ns_<id>
-// table, plus ns__config, ns__meta, tx_status, and ns__checkpoint. metadata and
-// ns__snapshot are excluded.
+// table, plus ns__config, ns__meta, tx_status, and ns__checkpoint. metadata,
+// ns__snapshot, auth_tokens, and auth_nonces are excluded.
 func (h *hasher) hashSnapshotDatabase(ctx context.Context, pool *pgxpool.Pool) ([]byte, error) {
 	tables, err := h.listHashedTables(ctx, pool)
 	if err != nil {
@@ -140,6 +140,8 @@ func (h *hasher) openClonePool(ctx context.Context, cloneDatabase string) (*pgxp
 //     byte-identical committed state still hold different values when a clone is taken.
 //   - ns__snapshot is excluded: it is this service's own progress, written while the
 //     hash runs.
+//   - auth_tokens and auth_nonces are excluded: each organization's Auth Service writes
+//     its own tokens and nonces, outside any ordered transaction.
 //
 // A table added later belongs on the side this rule puts it, not the side its name
 // suggests.

@@ -105,9 +105,11 @@ to `AuthenticateIdentity`. Because the envelope's signature covers the whole mar
 `SignatureHeader` is part of that payload — the nonce cannot be substituted without invalidating the
 signature.
 
-The nonce is **consumed** when its envelope is redeemed: `AuthenticateIdentity` deletes the row and requires that exactly one
-row was removed, so a second presentation of the same envelope fails. That single `DELETE` is what
-makes the guarantee atomic even when two redemptions race, and even across instances.
+The nonce is **consumed** when its envelope is redeemed: `AuthenticateIdentity` deletes the row and requires
+that exactly one row was removed, so a second presentation of the same envelope fails. That single `DELETE` is
+what makes the guarantee atomic even when two redemptions race, and even across instances. Because the nonce is
+consumed before the freshness, binding and signature checks, a failed `AuthenticateIdentity` spends it too: a
+client retries with a new `IssueNonce`, never with the same envelope.
 
 Nonces are held in the shared state database (`auth_nonces`), not in one instance's memory, because a
 client behind a load balancer has no guarantee its `IssueNonce` and `AuthenticateIdentity` calls reach the same
@@ -228,7 +230,9 @@ the section names none (`policy.go`).
   query and block delivery return whole blocks spanning every namespace, and a block cannot be filtered
   to a subset without breaking the verification clients perform on it. A scope enforceable on two
   resources and meaning "denied entirely" on the rest is a poor primitive, and the obvious
-  implementation fails open, since a request naming no namespaces means *every* namespace.
+  implementation fails open, since a `StreamBlocks` request with an empty `filter_namespaces` means *every*
+  namespace. See
+  [RFC 0004, *Future work: namespace scoping*](https://github.com/Chaguar/rfcs/blob/main/0004-committer-x-acls.md#future-work-namespace-scoping).
 - **Bootstrap.** Until the first configuration block is committed and observed, `AuthenticateIdentity` and
   `AuthorizeIdentity` return `Unavailable` (`IssueNonce` still answers). Once enforcement is implemented,
   protected APIs will reject calls until the configuration is loaded.

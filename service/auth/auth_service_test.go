@@ -334,14 +334,14 @@ func TestAuthenticateIdentity(t *testing.T) {
 			wantErr:  errNonceNotFound.Error(),
 		},
 		{
-			name:     "certificate hash of another connection",
+			name:     "certificate hash mismatch: another connection's",
 			envelope: withCertHash([]byte{0xFF}),
 			scope:    env.Scope,
 			wantCode: codes.Unauthenticated,
 			wantErr:  errAuthenticationFailed.Error(),
 		},
 		{
-			name:     "no certificate hash on a mutual TLS connection",
+			name:     "certificate hash mismatch: envelope claims none",
 			envelope: withCertHash(nil),
 			scope:    env.Scope,
 			wantCode: codes.Unauthenticated,
@@ -484,7 +484,7 @@ func TestVerifyEnvelope(t *testing.T) {
 		{
 			// An envelope signed without a certificate binding must not be redeemed over a mutual TLS connection,
 			// where the token would bind to a certificate the signer never named.
-			name:               "certificate hash mismatch",
+			name:               "certificate hash mismatch: envelope claims none",
 			envelope:           parseEnvelopeSignedBy(channelMembers[0]),
 			verificationTime:   signingTime,
 			connectionCertHash: []byte{0xFF},

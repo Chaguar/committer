@@ -19,6 +19,9 @@ import (
 	"github.com/Chaguar/committer/utils/connection"
 )
 
+// AuthEnvelopeType is the header type of the authentication envelope; the AuthService refuses any other.
+const AuthEnvelopeType = common.HeaderType_MESSAGE
+
 type (
 	// IssueParams describes the token IssueToken should obtain.
 	IssueParams struct {
@@ -65,7 +68,7 @@ func BuildAuthEnvelope(params *EnvelopeParams, nonce []byte) (*common.Envelope, 
 		return nil, errors.Wrap(err, "failed to serialize signing identity")
 	}
 	envelope, err := protoutil.CreateSignedEnvelopeWithSignatureHeader(&protoutil.SignedEnvelopeParameters{
-		TxType:          common.HeaderType_MESSAGE,
+		TxType:          AuthEnvelopeType,
 		ChannelID:       params.ChannelID,
 		Signer:          params.Signer,
 		Data:            &emptypb.Empty{},

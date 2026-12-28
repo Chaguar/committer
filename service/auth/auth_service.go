@@ -31,6 +31,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Chaguar/committer/api/servicepb"
+	"github.com/Chaguar/committer/utils/acl"
 	"github.com/Chaguar/committer/utils/channel"
 	"github.com/Chaguar/committer/utils/grpcerror"
 	"github.com/Chaguar/committer/utils/monitoring"
@@ -39,9 +40,6 @@ import (
 )
 
 var logger = flogging.MustGetLogger("auth")
-
-// authEnvelopeType is the header type an authentication envelope carries.
-const authEnvelopeType = int32(common.HeaderType_MESSAGE)
 
 type (
 	// Service is the authentication and authorization service.
@@ -227,7 +225,7 @@ func (s *Service) AuthenticateIdentity(
 	err = s.db.consumeNonce(ctx, parsed.nonce, now)
 	switch {
 	case errors.Is(err, errNonceNotFound):
-		return nil, grpcerror.WrapUnauthenticated(fmt.Errorf("authentication failed: %w", err))
+		return nil, grpcerror.WrapUnauthenticated(err)
 	case err != nil:
 		if ctx.Err() != nil {
 			return nil, grpcerror.WrapCancelled(ctx.Err())
@@ -350,7 +348,7 @@ func (s *Service) verifyEnvelope(
 	parsed *parsedEnvelope, bundle *channelconfig.Bundle, certHash []byte, now time.Time,
 ) (time.Time, error) {
 	chdr := parsed.chdr
-	if chdr.GetType() != authEnvelopeType {
+	if chdr.GetType() != int32(acl.AuthEnvelopeType) {
 		return time.Time{}, errors.Wrapf(errEnvelopeScope, "unexpected header type %d", chdr.GetType())
 	}
 	if expected := bundle.ConfigtxValidator().ChannelID(); chdr.GetChannelId() != expected {

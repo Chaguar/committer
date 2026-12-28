@@ -187,6 +187,7 @@ func TestSlotsCancelBeforeWait(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("waiter missed the cancellation")
 			}
+			// A canceled Acquire must not take a slot; WaitTillEmpty never changes the count.
 			require.Zero(t, w.Load(t))
 		})
 	}

@@ -111,17 +111,7 @@ func deleteSnapshotClone(
 		return errors.Wrapf(ErrSnapshotCloneInUse, "tx %s is %s", txID, state.Status)
 	}
 
-	dropSQL := fmt.Sprintf("DROP DATABASE IF EXISTS %s", pgx.Identifier{state.CloneDatabase}.Sanitize())
-	// DROP IF EXISTS is safe to replay when YugabyteDB asks for a restart.
-	err := retry.Execute(ctx, config.Retry, func() error {
-		dropErr := AdminExec(ctx, config, dropSQL)
-		var pgErr *pgconn.PgError
-		if dropErr != nil && (!errors.As(dropErr, &pgErr) || pgErr.Code != pgerrcode.SerializationFailure) {
-			return errors.Join(retry.ErrNonRetryable, dropErr)
-		}
-		return dropErr
-	}, retry.ErrNonRetryable)
-	if err != nil {
+	if err := DropDatabase(ctx, config, state.CloneDatabase); err != nil {
 		return fmt.Errorf("failed to drop snapshot database %s: %w", state.CloneDatabase, err)
 	}
 
@@ -135,6 +125,20 @@ func deleteSnapshotClone(
 		return fmt.Errorf("failed to clear clone_database for snapshot tx %s: %w", txID, err)
 	}
 	return nil
+}
+
+// DropDatabase drops the named database if it exists. DROP IF EXISTS is safe to replay, so it retries when
+// YugabyteDB asks for a restart (SQLSTATE 40001).
+func DropDatabase(ctx context.Context, config *Config, name string) error {
+	dropSQL := fmt.Sprintf("DROP DATABASE IF EXISTS %s", pgx.Identifier{name}.Sanitize())
+	return retry.Execute(ctx, config.Retry, func() error {
+		dropErr := AdminExec(ctx, config, dropSQL)
+		var pgErr *pgconn.PgError
+		if dropErr != nil && (!errors.As(dropErr, &pgErr) || pgErr.Code != pgerrcode.SerializationFailure) {
+			return errors.Join(retry.ErrNonRetryable, dropErr)
+		}
+		return dropErr
+	}, retry.ErrNonRetryable)
 }
 
 // AdminExec runs one statement on a short-lived connection to the maintenance database.

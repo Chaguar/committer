@@ -469,8 +469,7 @@ func TestSnapshotResubmissionSkipsReclone(t *testing.T) {
 
 	// Drop the clone out-of-band to prove the resubmission does NOT re-create it:
 	// because txID is already committed, createSnapshotIfPresent must skip database creation.
-	require.NoError(t, statedb.AdminExec(ctx, env.dbEnv.DB.config,
-		fmt.Sprintf("DROP DATABASE IF EXISTS %s", pgx.Identifier{name}.Sanitize())))
+	require.NoError(t, statedb.DropDatabase(ctx, env.dbEnv.DB.config, name))
 	require.False(t, cloneExists(t, env.dbEnv.DB, name))
 
 	// Resubmit the same snapshot TX (block re-delivered after combined failure).

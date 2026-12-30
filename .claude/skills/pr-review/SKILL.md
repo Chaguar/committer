@@ -87,6 +87,7 @@ Write `PR_<NUMBER>_REVIEW.md` with: Summary, Scope Creep Check, Compliance Check
 
 - **Removed Code** lists every removed or moved comment, check, and helper, with what each one did and where (if anywhere) that now lives.
 - **Design and Maintainability** holds one result per probe from step 3, including "nothing found".
+- **Documentation Impact** holds the doc audit's findings from step 4 and the Documentation Impact Review results, or "nothing stale".
 - **Considered and Dropped** lists every candidate finding you decided not to post, with the reason.
 
 ### 3. Maintainability Pass
@@ -107,17 +108,32 @@ Merge its results into the review document:
 - **Design and Maintainability:** one result per probe.
 - **Considered and Dropped:** every hit you decide not to post, with the reason.
 
-### 4. Request Permission to Post
+### 4. Documentation Audit
 
-Present the review document to the user and ask: **"Ready to post this review to GitHub? (yes/no)"**. Do NOT proceed to steps 5-6 until the user explicitly approves. The user may request changes to the review before posting.
+Run the [`doc-audit`](../doc-audit/SKILL.md) skill as a **separate subagent with fresh context**, in its **report-only** mode. It needs nothing from step 3, so dispatch both subagents together. Give it:
 
-### 5. Post Summary Comment
+- the path of a checkout of the PR head;
+- the base ref, to use wherever the skill says `main` (a local `main` may be behind the PR's base).
+
+If the review may not build or run anything, also give it the PR's diff (the skill's Step 1 runs `git diff`); it skips Tier A and says so in its report.
+
+Merge its report into the review document:
+
+- **Documentation Impact:** every Must-fix and Review item. A failing Tier A check arrives as a Must-fix item naming its generator.
+- Post a Must-fix item as a comment on the line whose change made the doc stale, and a Review item as a Minor comment with its suggested edit.
+- **Considered and Dropped:** every item you decide not to post, with the reason.
+
+### 5. Request Permission to Post
+
+Present the review document to the user and ask: **"Ready to post this review to GitHub? (yes/no)"**. Do NOT proceed to steps 6-7 until the user explicitly approves. The user may request changes to the review before posting.
+
+### 6. Post Summary Comment
 
 ```bash
 gh pr review <PR_NUMBER> --repo Chaguar/committer --comment --body "<REVIEW_SUMMARY>"
 ```
 
-### 6. Post Inline Comments
+### 7. Post Inline Comments
 
 **Always batch all inline comments into a single API call.** Never post comments one by one — one review submission with all comments creates a cohesive review and avoids spamming the PR timeline with separate notifications.
 
@@ -494,8 +510,9 @@ Config struct (mapstructure) → Viper defaults → CLI flags → Sample YAML �
 
 ## Documentation Impact Review
 
-Cross-reference PR changes against documentation. When protobuf definitions or metrics change,
-check that `make proto` or `make generate-metrics-doc`, respectively, leaves generated outputs in sync.
+Step 4's audit finds docs the change made stale. This section covers what it does not: docs the
+change should have added or extended. When protobuf definitions change, check that `make proto`
+leaves generated outputs in sync.
 
 | Documentation | Path | Update When... |
 |---------------|------|----------------|
@@ -509,7 +526,7 @@ check that `make proto` or `make generate-metrics-doc`, respectively, leaves gen
 | Config samples | `cmd/config/samples/*.yaml` | New/changed/removed config fields |
 | Proto definitions | `api/servicepb/*.proto` | API changes need proto comments |
 
-Skip doc checks for: pure refactors, bug fixes restoring documented behavior, test-only changes, dependency bumps without behavior changes.
+Skip this table, never step 4, for: pure refactors, bug fixes restoring documented behavior, test-only changes, dependency bumps without behavior changes.
 
 ## Migration Strategy Review
 
@@ -580,7 +597,7 @@ Before finalizing:
 - [ ] Scope creep check: every file relates to stated purpose
 - [ ] Config consistency: struct → defaults → sample YAML → docs (if config changed)
 - [ ] Migration strategy: rolling-upgrade safe, idempotent (if DB schema changed)
-- [ ] Documentation impact: cross-reference `docs/`, config samples, `AGENTS.md`
+- [ ] Documentation audit run in a fresh subagent, report-only, and the Documentation Impact Review table checked for missing docs; both in **Documentation Impact**
 - [ ] Reasoning comments present for complex logic
 - [ ] Code reuse: no duplication of `utils/` functionality
 - [ ] Code organization: caller-before-callee, grouped methods, blank lines between logical steps

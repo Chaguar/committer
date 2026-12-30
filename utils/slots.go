@@ -31,12 +31,15 @@ func NewSlots(size int64) *Slots {
 }
 
 // Acquire blocks until at least one slot is available or the context is canceled.
-// It then reduces the available slot count by n.
+// It then reduces the available slot count by n, unless the context is canceled.
 func (w *Slots) Acquire(ctx context.Context, n int64) {
 	w.cond.L.Lock()
 	defer w.cond.L.Unlock()
 	for w.available.Load() < 1 && ctx.Err() == nil {
 		w.cond.Wait()
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	w.available.Add(-n)
 }
@@ -52,6 +55,9 @@ func (w *Slots) Release(n int64) {
 
 // Broadcast wakes up all goroutines waiting to acquire slots.
 func (w *Slots) Broadcast() {
+	// Under the lock, so a waiter that checked ctx before cancellation is already in Wait.
+	w.cond.L.Lock()
+	defer w.cond.L.Unlock()
 	w.cond.Broadcast()
 }
 

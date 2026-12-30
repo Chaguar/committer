@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/url"
 	"time"
 
 	"github.com/cockroachdb/errors"
@@ -39,8 +40,11 @@ type (
 
 // DataSourceName returns the data source name of the database.
 func DataSourceName(d DataSourceNameParams) (string, error) {
-	ret := fmt.Sprintf("postgres://%s:%s@%s/%s?",
-		d.Username, d.Password, d.EndpointsString, d.Database)
+	// The credentials, database name and CA path are user-provided and may contain
+	// URL-reserved characters (e.g., '/', '#', '?', '%' in a password), so they are
+	// escaped; otherwise the URL fails to parse or is silently split at the wrong place.
+	ret := fmt.Sprintf("postgres://%s@%s/%s?",
+		url.UserPassword(d.Username, d.Password), d.EndpointsString, url.PathEscape(d.Database))
 
 	switch d.TLS.Mode {
 	case connection.NoneTLSMode, connection.UnmentionedTLSMode:
@@ -49,7 +53,7 @@ func DataSourceName(d DataSourceNameParams) (string, error) {
 		// Enforce full SSL verification:
 		// requires an encrypted connection (TLS),
 		// and ensures the server hostname matches the certificate.
-		ret += fmt.Sprintf("sslmode=verify-full&sslrootcert=%s", d.TLS.CACertPath)
+		ret += "sslmode=verify-full&sslrootcert=" + url.QueryEscape(d.TLS.CACertPath)
 	case connection.MutualTLSMode:
 		return "", errors.Newf("unsupportted db tls mode: %s", d.TLS.Mode)
 	default:

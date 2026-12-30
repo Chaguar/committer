@@ -19,6 +19,7 @@ import (
 	"github.com/Chaguar/common/protoutil"
 	"github.com/hyperledger/fabric-lib-go/common/flogging"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Chaguar/committer/api/servicepb"
 	"github.com/Chaguar/committer/utils/serialization"
@@ -52,7 +53,7 @@ func defaultStreamOptions() *StreamOptions {
 // to it is what signing costs at each worker count.
 func BenchmarkGenTx(b *testing.B) {
 	flogging.ActivateSpec("fatal")
-	for _, scheme := range []signature.Scheme{signature.NoScheme, signature.Eddsa, signature.Ecdsa} {
+	for _, scheme := range signature.AllSchemes {
 		for _, workers := range []uint32{1, 4, 8, 16, 32, 64, 128, 256} {
 			b.Run(fmt.Sprintf("%s/workers-%03d", scheme, workers), func(b *testing.B) {
 				benchmarkGeneration(b, benchProfile(workers, scheme),
@@ -89,26 +90,37 @@ func benchmarkGeneration(b *testing.B, profile *Profile, options *StreamOptions)
 	generator := stream.MakeGenerator()
 
 	param := ConsumeParameters{MinItems: profile.Block.MinSize}
-	consume := func(n int) {
+	// consume takes n transactions and returns the bytes a block carries for them: each envelope's
+	// payload and signature.
+	consume := func(n int) (envelopeBytes int) {
 		for consumed := 0; consumed < n; {
 			param.RequestedItems = min(profile.Block.MaxSize, uint64(n-consumed)) //nolint:gosec // int -> uint64.
-			consumed += len(generator.Consume(ctx, param))
+			txs := generator.Consume(ctx, param)
+			for _, tx := range txs {
+				envelopeBytes += len(tx.EnvelopePayload) + len(tx.EnvelopeSignature)
+			}
+			consumed += len(txs)
 		}
+		return envelopeBytes
 	}
 
 	// Warm up with one batch from every worker, so the timer excludes startup and the wait for the
 	// first batches. The consumer outpaces the workers, so the queue is near empty when it starts.
-	consume(int(profile.Workers) * int(options.GenBatch))
+	batchPerWorker := int(profile.Workers) * int(options.GenBatch)
+	consume(batchPerWorker)
+	// Time at least one batch per worker. Fewer transactions time the wait for a single batch, not a
+	// rate, and with a slow scheme that wait alone exceeds the benchtime, so b.N never grows past 1.
+	n := max(b.N, batchPerWorker)
 	b.ResetTimer()
-	consume(b.N)
+	envelopeBytes := consume(n)
 	b.StopTimer()
-	test.ReportTxPerSecond(b)
+	test.ReportTxPerSecond(b, n)
+	b.ReportMetric(float64(envelopeBytes)/float64(n), "bytes/tx")
 }
 
 func benchProfile(workers uint32, scheme signature.Scheme) *Profile {
-	p := DefaultProfile(workers)
+	p := DefaultProfileWithScheme(workers, scheme)
 	p.Block.MaxSize = benchBlockSize
-	p.Policy.NamespacePolicies[DefaultGeneratedNamespaceID].Scheme = scheme
 	return p
 }
 
@@ -334,8 +346,7 @@ func profileTestName(p *Profile) string {
 
 func TestGenInvalidSigTx(t *testing.T) {
 	t.Parallel()
-	p := DefaultProfile(1)
-	p.Policy.NamespacePolicies[DefaultGeneratedNamespaceID].Scheme = signature.Ecdsa
+	p := DefaultProfileWithScheme(1, signature.Ecdsa)
 	p.Transaction.InvalidSignatures = 0.2
 
 	c := startTxGeneratorUnderTest(t, p, defaultStreamOptions())
@@ -417,11 +428,10 @@ func TestQueryStageRunsBeforeSign(t *testing.T) {
 // loop takes when no querier is wired): the batch is well-formed and validly signed.
 func TestGenerationProducesValidSignedTxs(t *testing.T) {
 	t.Parallel()
-	p := DefaultProfile(1)
+	p := DefaultProfileWithScheme(1, signature.Ecdsa)
 	p.Transaction.ReadOnlyCount = 1
 	p.Transaction.ReadWriteCount = 2
 	p.Transaction.BlindWriteCount = 1
-	p.Policy.NamespacePolicies[DefaultGeneratedNamespaceID].Scheme = signature.Ecdsa
 	endorser := NewTxEndorser(&p.Policy)
 
 	g := firstGen(t, p)
@@ -451,8 +461,7 @@ func txKeysByRole(tx *servicepb.LoadGenTx) (readOnly, readWrite, blindWrite [][]
 
 func TestGenSplitContention(t *testing.T) {
 	t.Parallel()
-	p := DefaultProfile(1)
-	p.Policy.NamespacePolicies[DefaultGeneratedNamespaceID].Scheme = signature.NoScheme
+	p := DefaultProfileWithScheme(1, signature.NoScheme)
 	// One backward reference per transaction: with 2 slots, key-backref-rate 1 leaves one create and one
 	// reference one tx behind, drawn from a 2-key window so warmup adds at most a couple of extra
 	// (negative) keys.
@@ -564,6 +573,18 @@ func TestAsnMarshal(t *testing.T) {
 	}
 	// We test against the generated load to enforce a coupling between different parts of the system.
 	applicationpb.CommonTestAsnMarshal(t, txs)
+}
+
+func TestGenerateTransactionsWorkers(t *testing.T) {
+	t.Parallel()
+	// The count is not a multiple of the workers, so the last worker gets a shorter share.
+	one := GenerateTransactions(t, DefaultProfile(1), 1_001)
+	many := GenerateTransactions(t, DefaultProfile(8), 1_001)
+	require.Len(t, many, len(one))
+	for i := range one {
+		require.Equal(t, one[i].Id, many[i].Id, "index %d", i)
+		require.True(t, proto.Equal(one[i].Tx.Namespaces[0], many[i].Tx.Namespaces[0]), "index %d", i)
+	}
 }
 
 //nolint:revive // 5 arguments.

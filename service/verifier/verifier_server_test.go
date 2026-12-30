@@ -661,14 +661,14 @@ type State struct {
 	Client  servicepb.VerifierClient
 }
 
-func newTestState(t *testing.T, config *Config, serverConfig *serve.Config) *State {
-	t.Helper()
+func newTestState(tb testing.TB, config *Config, serverConfig *serve.Config) *State {
+	tb.Helper()
 	service := New(config)
-	test.RunServiceAndServeForTest(t.Context(), t, service, serverConfig)
+	test.RunServiceAndServeForTest(tb.Context(), tb, service, serverConfig)
 
 	return &State{
 		Service: service,
-		Client:  createVerifierClientWithTLS(t, &serverConfig.GRPC.Endpoint, test.InsecureTLSConfig),
+		Client:  createVerifierClientWithTLS(tb, &serverConfig.GRPC.Endpoint, test.InsecureTLSConfig),
 	}
 }
 
@@ -690,31 +690,31 @@ func readStream(
 	return channel.NewReader(ctx, outputChan).Read()
 }
 
-func defaultCryptoParameters(t *testing.T) cryptoParameters {
-	t.Helper()
+func defaultCryptoParameters(tb testing.TB) cryptoParameters {
+	tb.Helper()
 	ret := cryptoParameters{
-		cryptoPath: t.TempDir(),
+		cryptoPath: tb.TempDir(),
 	}
 
 	configBlock, err := testcrypto.CreateOrExtendConfigBlockWithCrypto(ret.cryptoPath, &testcrypto.ConfigBlock{
 		PeerOrganizationCount: 2,
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	// Meta-namespace uses LifecycleEndorsement policy (MSP-based) from the config block.
-	ret.metaTxEndorser = workload.NewPolicyEndorserFromMsp(t, ret.cryptoPath)
-	require.NoError(t, err)
+	ret.metaTxEndorser = workload.NewPolicyEndorserFromMsp(tb, ret.cryptoPath)
+	require.NoError(tb, err)
 
 	dataTxSigningKey, dataTxVerificationKey := testsig.NewKeyPair(signature.Ecdsa)
 	ret.dataTxEndorser, err = testsig.NewNsEndorserFromKey(signature.Ecdsa, dataTxSigningKey)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	ret.update = &servicepb.VerifierUpdates{
 		Config: &applicationpb.ConfigTransaction{
 			Envelope: configBlock.Data.Data[0],
 		},
 		NamespacePolicies: &applicationpb.NamespacePolicies{
 			Policies: []*applicationpb.PolicyItem{
-				policy.MakePolicy(t, "1", policy.MakeECDSAThresholdRuleNsPolicy(dataTxVerificationKey)),
+				policy.MakePolicy(tb, "1", policy.MakeECDSAThresholdRuleNsPolicy(dataTxVerificationKey)),
 			},
 		},
 	}
@@ -739,10 +739,10 @@ func defaultConfigQuickCutoff() (*Config, *serve.Config) {
 
 //nolint:ireturn // returning a gRPC client interface is intentional for test purpose.
 func createVerifierClientWithTLS(
-	t *testing.T,
+	tb testing.TB,
 	ep *connection.Endpoint,
 	tlsCfg connection.TLSConfig,
 ) servicepb.VerifierClient {
-	t.Helper()
-	return test.CreateClientWithTLS(t, ep, tlsCfg, servicepb.NewVerifierClient)
+	tb.Helper()
+	return test.CreateClientWithTLS(tb, ep, tlsCfg, servicepb.NewVerifierClient)
 }

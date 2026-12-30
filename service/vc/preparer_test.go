@@ -970,7 +970,7 @@ func BenchmarkPrepare(b *testing.B) {
 				total += len(batch.txIDToHeight)
 			}
 			b.StopTimer()
-			test.ReportTxPerSecond(b)
+			test.ReportTxPerSecond(b, b.N)
 		})
 	}
 }

@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package workload
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/Chaguar/common/utils/testcrypto"
@@ -17,18 +18,40 @@ import (
 	"github.com/Chaguar/committer/utils/testsig"
 )
 
-// GenerateTransactions is used for benchmarking and tests.
+// GenerateTransactions builds and signs count transactions for tests and benchmarks, splitting them
+// across the profile's workers. A transaction depends only on its index, so the TX IDs and contents,
+// returned in index order, are the same for any number of workers.
 func GenerateTransactions(tb testing.TB, p *Profile, count int) []*servicepb.LoadGenTx {
 	tb.Helper()
 	if p == nil {
 		p = DefaultProfile(1)
 	}
-	p.Workers = 1
-	g, err := newIndependentTxGenerators(p, NewTxCounter(p.Transaction))
-	require.NoError(tb, err)
-	require.Len(tb, g, 1)
 	require.Positive(tb, count)
-	return g[0].buildAndSignBatch(uint64(count)) //nolint:gosec // count is a non-negative test batch size.
+	gens, err := newIndependentTxGenerators(p, NewTxCounter(p.Transaction))
+	require.NoError(tb, err)
+
+	txs := make([]*servicepb.LoadGenTx, count)
+	chunk := (count + len(gens) - 1) / len(gens)
+	var wg sync.WaitGroup
+	for i, g := range gens {
+		n := min(chunk, count-i*chunk)
+		if n <= 0 {
+			break
+		}
+		wg.Go(func() {
+			batch, base := g.buildBatch(uint64(n)) //nolint:gosec // n is positive.
+			copy(txs[base:], g.signBatch(batch, base))
+		})
+	}
+	wg.Wait()
+	return txs
+}
+
+// DefaultProfileWithScheme is DefaultProfile with the generated namespace signed by scheme.
+func DefaultProfileWithScheme(workers uint32, scheme signature.Scheme) *Profile {
+	p := DefaultProfile(workers)
+	p.Policy.NamespacePolicies[DefaultGeneratedNamespaceID].Scheme = scheme
+	return p
 }
 
 // DefaultProfile is used for testing and benchmarking.
@@ -59,4 +82,9 @@ func NewPolicyEndorserFromMsp(tb testing.TB, artifactsPath string) *testsig.NsEn
 	require.NoError(tb, err)
 	endorser, _ := newPolicyEndorserFromMSP(signingIdentities)
 	return endorser
+}
+
+// QueueFull reports whether the stream's queue holds as many batches as its buffer allows.
+func (s *TxStream) QueueFull() bool {
+	return len(s.queue) == cap(s.queue)
 }

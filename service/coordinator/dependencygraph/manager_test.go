@@ -226,7 +226,7 @@ func BenchmarkDependencyGraph(b *testing.B) {
 						}
 					}
 					b.StopTimer()
-					test.ReportTxPerSecond(b)
+					test.ReportTxPerSecond(b, b.N)
 				})
 			}
 		})

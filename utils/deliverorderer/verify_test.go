@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package deliverorderer
 
 import (
+	"runtime"
 	"testing"
 
 	commontypes "github.com/Chaguar/common/api/types"
@@ -23,36 +24,42 @@ import (
 
 	"github.com/Chaguar/committer/loadgen/workload"
 	"github.com/Chaguar/committer/utils/deliver"
+	"github.com/Chaguar/committer/utils/signature"
 	"github.com/Chaguar/committer/utils/test"
 )
 
 func BenchmarkVerifyBlock(b *testing.B) {
 	flogging.ActivateSpec("fatal")
 	printer := message.NewPrinter(language.English)
-	for _, blockSize := range []int{100, 1_000, 10_000, 100_000} {
-		b.Run(printer.Sprintf("blockSize=%d", blockSize), func(b *testing.B) {
-			txs := workload.GenerateTransactions(b, nil, b.N)
-			blocks := make([]*deliver.BlockWithSourceID, 0, 1+(b.N/blockSize))
-			s, p := prepare(b)
-			for len(txs) > 0 {
-				curBlockSize := min(blockSize, len(txs))
-				blk := workload.MapToOrdererBlock(0, txs[:curBlockSize])
-				txs = txs[curBlockSize:]
-				// PrepareBlockHeaderAndMetadata returns a new (cloned) block, so the
-				// block must be prepared before it is stored for verification.
-				blk = testcrypto.PrepareBlockHeaderAndMetadata(blk, p)
-				blocks = append(blocks, &deliver.BlockWithSourceID{Block: blk})
-				p.PrevBlock = blk
-			}
+	// The scheme sets the endorsement's size, so how many bytes each block's data hash covers.
+	for _, scheme := range signature.AllSchemes {
+		for _, blockSize := range []int{100, 1_000, 10_000, 100_000} {
+			b.Run(printer.Sprintf("%s/blockSize=%d", scheme, blockSize), func(b *testing.B) {
+				workers := uint32(runtime.NumCPU()) //nolint:gosec // int -> uint32.
+				profile := workload.DefaultProfileWithScheme(workers, scheme)
+				txs := workload.GenerateTransactions(b, profile, b.N)
+				blocks := make([]*deliver.BlockWithSourceID, 0, 1+(b.N/blockSize))
+				s, p := prepare(b)
+				for len(txs) > 0 {
+					curBlockSize := min(blockSize, len(txs))
+					blk := workload.MapToOrdererBlock(0, txs[:curBlockSize])
+					txs = txs[curBlockSize:]
+					// PrepareBlockHeaderAndMetadata returns a new (cloned) block, so the
+					// block must be prepared before it is stored for verification.
+					blk = testcrypto.PrepareBlockHeaderAndMetadata(blk, p)
+					blocks = append(blocks, &deliver.BlockWithSourceID{Block: blk})
+					p.PrevBlock = blk
+				}
 
-			b.ResetTimer()
-			for _, blk := range blocks {
-				verErr := s.verificationStepAndUpdateState(blk)
-				require.NoError(b, verErr)
-			}
-			b.StopTimer()
-			test.ReportTxPerSecond(b)
-		})
+				b.ResetTimer()
+				for _, blk := range blocks {
+					verErr := s.verificationStepAndUpdateState(blk)
+					require.NoError(b, verErr)
+				}
+				b.StopTimer()
+				test.ReportTxPerSecond(b, b.N)
+			})
+		}
 	}
 }
 

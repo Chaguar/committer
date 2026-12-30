@@ -13,6 +13,7 @@ Templates:
   monitoring                    -- metrics/monitoring server config (endpoint + TLS)
   logging                       -- log spec and format
   rateLimit                     -- optional rate-limit config for gRPC endpoints
+  keepAlive                     -- server keep-alive params and enforcement policy for API services
   service                       -- combined logging + monitoring + server (endpoint + TLS)
   ordererDialConfig             -- orderer dial/connection config (TLS + identity)
   database                      -- database connection config (endpoints, credentials, TLS, pooling)
@@ -79,6 +80,17 @@ rate-limit:
   requests-per-second: {{ .RateLimit.RequestsPerSecond }}
   burst: {{ .RateLimit.Burst }}
 {{- end }}
+{{- end }}
+
+{{- /* {{ include "keepAlive" . | indent 2 }} */ -}}
+{{- define "keepAlive" }}
+keep-alive:
+  params:
+    time: {{ .KeepAliveTime | default "60s" }}
+    timeout: {{ .KeepAliveTimeout | default "10s" }}
+  enforcement-policy:
+    min-time: 60s
+    permit-without-stream: {{ .KeepAlivePermitWithoutStream | default false }}
 {{- end }}
 
 {{- /* {{ include "ordererDialConfig" . | indent 0 }} */ -}}

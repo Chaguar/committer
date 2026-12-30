@@ -1,0 +1,9 @@
+# Copyright IBM Corp. All Rights Reserved.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+{{ include "service" . | indent 0 }}
+{{ include "keepAlive" . | indent 2 }}
+{{ include "rateLimit" . | indent 2 }}
+
+{{ include "database" . | indent 0 }}

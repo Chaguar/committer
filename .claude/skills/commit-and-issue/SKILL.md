@@ -31,7 +31,7 @@ a directory. Multiple are allowed: `[coordinator, sidecar]`. Pick the primary af
 and match precedent — skim `git log --oneline -20` and recent issues for the tag that area
 usually gets. Common tags seen in this repo:
 
-`verifier`, `coordinator`, `sidecar`, `vc`, `query`, `loadgen`, `mock`, `utils`, `retry`,
+`verifier`, `coordinator`, `sidecar`, `vc`, `query`, `auth`, `loadgen`, `mock`, `utils`, `retry`,
 `dep` / `dependencies`, `proto`, `docs`, `test` / `integration-test` / `coordinator-test` /
 `orderer-test`, `deliverorderer`.
 

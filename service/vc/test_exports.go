@@ -156,17 +156,8 @@ func NewDatabaseTestEnvWithCustomConnection(t *testing.T, dbConnections *testdb.
 // NewDatabaseTestEnvFromConnection creates a new db test environment given a db connection without preparations.
 func NewDatabaseTestEnvFromConnection(t *testing.T, cs *testdb.Connection, loadBalance bool) *DatabaseTestEnv {
 	t.Helper()
-	config := &statedb.Config{
-		Endpoints:      cs.Endpoints,
-		Username:       cs.User,
-		Password:       statedb.Secret(cs.Password),
-		Database:       cs.Database,
-		MaxConnections: 10,
-		MinConnections: 1,
-		LoadBalance:    loadBalance,
-		TLS:            cs.TLS,
-		Retry:          testdb.DefaultRetry,
-	}
+	config := cs.StateDBConfig()
+	config.LoadBalance = loadBalance
 
 	m := newVCServiceMetrics(&queues{})
 	sCtx, sCancel := context.WithTimeout(t.Context(), 5*time.Minute)

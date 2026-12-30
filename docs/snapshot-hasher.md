@@ -129,10 +129,13 @@ clone content always yields an identical digest:
       when a clone is taken.
     - `ns__snapshot` is excluded: it is this service's own hashing progress, written
       while the hash runs.
+    - `auth_tokens` and `auth_nonces` are excluded: each organization's Auth Service
+      writes its own tokens and nonces, outside any ordered transaction.
 
-  Excluding those two costs nothing, because neither is state a node bootstrapped from a
-  snapshot needs: `ns__snapshot` records one organization's hashing progress, and
-  `metadata` is local bookkeeping the new node rebuilds as it runs. Where a value is
+  Excluding these costs nothing, because none is state a node bootstrapped from a
+  snapshot needs: `ns__snapshot` records one organization's hashing progress,
+  `metadata` is local bookkeeping the new node rebuilds as it runs, and clients simply
+  authenticate again instead of reusing tokens or nonces. Where a value is
   genuinely needed — `last committed block number` — it can be set during bootstrap from
   the snapshot's own height rather than carried in the digest.
 - Each table is scanned in primary-key order in bounded pages (keyset pagination), so

@@ -9,7 +9,7 @@ The Chaguar Committer implements the validation and commit stage of the Chaguar 
 
 ## Architecture at a Glance
 
-The system is built around seven core services connected by gRPC streams and bounded channels:
+The system is built around eight core services connected by gRPC streams and bounded channels:
 
 ```
 Ordering Service
@@ -20,9 +20,9 @@ Ordering Service
                   Verify │        │  Validate & Commit
                          ▼        ▼
                      Verifier     VC ──► Database Cluster
-                                             ▲  ▲
-                                  Query ─────┘  │
-                                 Service        │
+                                             ▲  ▲  ▲
+                                  Query ─────┘  │  └───── Auth
+                                 Service        │         Service
                                              Snapshot
                                              Hasher
 ```
@@ -33,13 +33,14 @@ Ordering Service
 - **Validator-Committer (VC)** — Executes a three-stage pipeline (Prepare, Validate, Commit) performing MVCC checks and committing valid transactions to the database.
 - **Query Service** — Provides read-only access to the committed world state with configurable isolation levels and query batching.
 - **Snapshot Hasher** — Single instance that discovers committed state snapshots from durable state and hashes their clone databases, off the commit path.
+- **Auth Service** — Authenticates a client once with a signed nonce challenge and issues a short-lived, certificate-bound token for the Query Service and Sidecar to check on each RPC, which will be enforced in a future separate codebase update.
 - **Database Cluster** — Stores world state, transaction statuses, and namespace policies. Supports YugabyteDB (recommended) and PostgreSQL.
 
 ## Key Capabilities
 
 - **High Throughput** — Pipelined processing with parallel dispatch of conflict-free transactions. Exceeds 100,000 TPS on commodity hardware with YugabyteDB.
 - **Fault Tolerance** — Idempotent commit operations enable automatic recovery from service failures without data corruption. Each service recovers independently on restart.
-- **Horizontal Scaling** — Verifier, VC, Query Service, and Database nodes scale horizontally. Sidecar, Coordinator, and Snapshot Hasher scale vertically.
+- **Horizontal Scaling** — Verifier, VC, Query Service, Auth Service, and Database nodes scale horizontally. Sidecar, Coordinator, and Snapshot Hasher scale vertically.
 - **Flexible Endorsement Policies** — Supports both lightweight threshold rules (single public key) and fine-grained MSP rules (AND/OR/k-of-n over organizational identities).
 - **Observability** — Prometheus metrics for every pipeline stage, with queue-depth gauges for bottleneck identification.
 

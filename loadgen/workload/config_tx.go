@@ -39,7 +39,7 @@ func CreateConfigTxFromConfigBlock(block *common.Block) (*servicepb.LoadGenTx, e
 			Namespaces: []*applicationpb.TxNamespace{{
 				NsId: committerpb.ConfigNamespaceID,
 				BlindWrites: []*applicationpb.Write{{
-					Key:   []byte(committerpb.ConfigNamespaceID),
+					Key:   []byte(committerpb.ConfigKey),
 					Value: envelopeBytes,
 				}},
 			}},

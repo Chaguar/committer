@@ -27,8 +27,8 @@ func TestCommitterCMD(t *testing.T) {
 	s := cliutil.StartDefaultSystem(t)
 	s.Services.Orderer[0] = s.ThisService
 
-	// The real VC service (start-vc) and query service (start-query)
-	// connects to the database on startup, so we override the
+	// The real VC service (start-vc), query service (start-query) and auth service (start-auth)
+	// connect to the database on startup, so we override the
 	// dummy DB config with a real connection.
 	conn := testdb.PrepareTestEnv(t)
 	s.DB = config.DatabaseConfig{
@@ -74,6 +74,7 @@ func TestCommitterCMD(t *testing.T) {
 		{Cmd: []string{"start", vcService}, Name: serviceNames[vcService], Templ: config.TemplateVC},
 		{Cmd: []string{"start", verifierService}, Name: serviceNames[verifierService], Templ: config.TemplateVerifier},
 		{Cmd: []string{"start", queryService}, Name: serviceNames[queryService], Templ: config.TemplateQueryService},
+		{Cmd: []string{"start", authService}, Name: serviceNames[authService], Templ: config.TemplateAuth},
 		{
 			Cmd: []string{"start", snapshotHasherService}, Name: serviceNames[snapshotHasherService],
 			Templ: config.TemplateSnapshotHasher,

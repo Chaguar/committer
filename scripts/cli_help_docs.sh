@@ -38,7 +38,7 @@ The variable name follows the pattern `SC_<SERVICE>_<KEY>`, where dots and dashe
 in the key are replaced with underscores.
 To override settings using environment variable YAML, set `SC_<SERVICE>_YAML`.
 
-Service prefixes: `SIDECAR`, `COORDINATOR`, `VERIFIER`, `VC`, `QUERY`, `SNAPSHOT_HASHER`.
+Service prefixes: `SIDECAR`, `COORDINATOR`, `VERIFIER`, `VC`, `QUERY`, `SNAPSHOT_HASHER`, `AUTH`.
 
 For example, start the sidecar service with endpoint `localhost:8080`:
 
@@ -65,12 +65,14 @@ EOF
     "committer start verifier"
     "committer start vc"
     "committer start query"
+    "committer start auth"
     "committer healthcheck"
     "committer healthcheck sidecar"
     "committer healthcheck coordinator"
     "committer healthcheck verifier"
     "committer healthcheck vc"
     "committer healthcheck query"
+    "committer healthcheck auth"
     "committer db"
     "committer db init"
     "committer db clone"

@@ -18,6 +18,7 @@ SPDX-License-Identifier: Apache-2.0
    - [Generics (complexity and obfuscation)](#generics-complexity-and-obfuscation)
    - [Passing Functions as Arguments (Destroyed Control Flow and Debugging Nightmares)](#passing-functions-as-arguments-destroyed-control-flow-and-debugging-nightmares)
 8. [Test Coverage and Use of Mocks](#test-coverage-and-use-of-mocks)
+   - [Asserting Asynchronous State](#asserting-asynchronous-state)
 9. [Performance Considerations](#performance-considerations)
 10. [Code Owners](#code-owners)
 11. [Pre-Pull Request Checklist](#pre-pull-request-checklist)
@@ -41,7 +42,10 @@ They could also point out when there's a lack of necessary testing or if critica
 
 **Examples for Major Label:**
 
-1. Usage of `time.Sleep()` often results in flaky test. Please consider using `require.Eventually()`
+1. Usage of `time.Sleep()` often results in flaky test. Please consider using `require.Eventually()`.
+   Likewise, an immediate `require` on a metric or other state written by a background goroutine is flaky
+   even after the test observed that goroutine's output; use `test.EventuallyIntMetric()` or
+   `require.EventuallyWithT()` (see [Asserting Asynchronous State](#asserting-asynchronous-state)).
 2. Usage of parent and multi-child contexts make the code very complex and affect the long term maintainablility
    of the code. Please keep it simple and straightforward.
 3. Usage of multiple go modules within a project would make a lot of issues during release and dependency
@@ -388,6 +392,17 @@ Due to these disadvantages, it's advised to use mocks sparingly, only when absol
 Instead, aim for designing code that's easy to test without the need for mocks, by using techniques
 such as dependency injection, clear separation of concerns, and designing for testability from the outset.
 This will help keep your tests robust and maintainable over time.
+
+## Asserting Asynchronous State
+
+Observing an effect of a background goroutine does not order anything else that goroutine does. A worker
+typically publishes its result (a block on a channel, a ledger height, a gRPC response) and updates its
+metrics a few instructions later; on a loaded CI runner it can be descheduled in between. Metrics are
+therefore only **eventually consistent**: assert a value written by a concurrent goroutine with
+`test.EventuallyIntMetric()` or `require.EventuallyWithT()`, never with an immediate `require` — even
+right after the test has seen the worker's effect. Immediate assertions are reserved for values no
+concurrent goroutine can still be writing: the initial state before any work is submitted, a value set
+synchronously by the call the test just made, or state after every writer has provably exited.
 
 # Performance Considerations
 

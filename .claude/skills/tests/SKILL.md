@@ -37,6 +37,7 @@ This document provides specific guidelines for writing and running tests in the 
 - Use `t.Helper()` in helper function
 - In tests, never call panic. Always use `require.NoError(t, err)` to handle errors.
 - Use `require.ErrorContains()` instead of `require.Error()` and then `require.Contains()`
+- Assert state written by a background goroutine (metrics above all) with `test.EventuallyIntMetric()` / `require.EventuallyWithT()`, never an immediate `require` — even after the test observed that goroutine's output; see "Metrics Testing Best Practices" below
 - Address lint issues - run `make lint`
 
 ## Reusing Test Fixtures & Helpers
@@ -661,4 +662,5 @@ func TestRelayMetrics(t *testing.T) {
 - **Extract a helper once 3+ lines of assertions/setup repeat across tests**
 - **Narrate multi-step scenario tests with paired `// Step N:` comments and `t.Log("Step N: ...")`**
 - **Never use `panic()` in tests**
+- **Metrics are eventually consistent** - assert worker-written metrics with `test.EventuallyIntMetric()`, not an immediate `require`
 - **Use metrics testing helpers** - [`test.RequireIntMetricValue()`](../../utils/test/metrics.go), [`test.EventuallyIntMetric()`](../../utils/test/metrics.go), [`test.GetIntMetricValue()`](../../utils/test/metrics.go)

@@ -549,20 +549,19 @@ func TestOrdererDeliverBFT(t *testing.T) {
 			require.False(t, ok)
 			require.Nil(t, b)
 
-			suspicions := test.GetIntMetricValue(t, m.SuspicionRaisedTotal.WithLabelValues(curSourceLabel))
-			require.Greater(t, suspicions, curSusCount)
+			// The suspicion is raised once the worker processes a header block ahead of the held data block,
+			// which the read above does not wait for. The same call sets the deadline and the gap.
+			require.EventuallyWithT(t, func(ct *assert.CollectT) {
+				require.Greater(ct, test.GetIntMetricValue(ct, m.SuspicionRaisedTotal.WithLabelValues(curSourceLabel)),
+					curSusCount)
+				require.Greater(ct, test.GetMetricValue(ct, m.TargetArrivalDeadline.WithLabelValues(curSourceLabel)),
+					expectedDeadline, "target arrival deadline should be set when the suspicion is raised")
+				require.Equal(ct, -1, test.GetIntMetricValue(ct, m.BlockGapGauge.WithLabelValues(curSourceLabel)))
+			}, 5*time.Second, 100*time.Millisecond)
 			suspicionConfirmed := test.GetIntMetricValue(t, m.SuspicionConfirmedTotal.WithLabelValues(curSourceLabel))
 			require.Equal(t, curConfirmedSusCount, suspicionConfirmed)
 			suspicionCleared := test.GetIntMetricValue(t, m.SuspicionClearedTotal.WithLabelValues(curSourceLabel))
 			require.Equal(t, curClearedSusCount, suspicionCleared)
-
-			// Verify target arrival deadline was set when suspicion was raised.
-			targetDeadline := test.GetMetricValue(t, m.TargetArrivalDeadline.WithLabelValues(curSourceLabel))
-			require.Greater(t, targetDeadline, expectedDeadline)
-
-			// Verify gap.
-			gap := test.GetIntMetricValue(t, m.BlockGapGauge.WithLabelValues(curSourceLabel))
-			require.Equal(t, -1, gap)
 
 			t.Log("Release data block")
 			e.PartyStates[curSource].HoldFromBlock.Store(0)
@@ -572,7 +571,7 @@ func TestOrdererDeliverBFT(t *testing.T) {
 			// Suspecion cleared.
 			suspicionCleared = test.GetIntMetricValue(t, m.SuspicionClearedTotal.WithLabelValues(curSourceLabel))
 			require.Greater(t, suspicionCleared, curClearedSusCount)
-			targetDeadline = test.GetMetricValue(t, m.TargetArrivalDeadline.WithLabelValues(curSourceLabel))
+			targetDeadline := test.GetMetricValue(t, m.TargetArrivalDeadline.WithLabelValues(curSourceLabel))
 			require.Zero(t, targetDeadline)
 
 			stopDelivery()

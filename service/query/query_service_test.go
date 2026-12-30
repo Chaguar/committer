@@ -453,8 +453,11 @@ func TestQueryMetrics(t *testing.T) {
 
 	expectedMetricsSize := 4
 	require.Equal(t, 0, env.qs.batcher.viewIDToViewHolder.Count())
-	test.RequireIntMetricValue(t, 0, env.qs.metrics.processingSessions.WithLabelValues(sessionViews))
-	test.RequireIntMetricValue(t, 0, env.qs.metrics.processingSessions.WithLabelValues(sessionTransactions))
+	// EndView only cancels the view; its session and transaction are released by context.AfterFunc goroutines.
+	test.EventuallyIntMetric(t, 0, env.qs.metrics.processingSessions.WithLabelValues(sessionViews),
+		30*time.Second, 100*time.Millisecond)
+	test.EventuallyIntMetric(t, 0, env.qs.metrics.processingSessions.WithLabelValues(sessionTransactions),
+		30*time.Second, 100*time.Millisecond)
 	requireEventuallyIntVecMetricValue(
 		t,
 		expectedMetricsSize,

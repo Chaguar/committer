@@ -304,6 +304,7 @@ Every name — variables, structs, functions, constants — must describe **actu
 - ✅ 3+ similar scenarios use table-driven pattern with descriptive `name` fields
 - ✅ Each table case is independent — no shared mutable state
 - ❌ Flag copy-pasted tests differing only in inputs; vague case names; `time.Sleep()` (use `require.Eventually()`)
+- ❌ Flag an immediate `require` on a metric (or other state) written by a background goroutine, even right after the test observed that goroutine's output — use `test.EventuallyIntMetric()` / `require.EventuallyWithT()`
 
 ### Test Infrastructure Helpers
 
